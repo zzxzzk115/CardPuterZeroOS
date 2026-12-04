@@ -4,24 +4,31 @@
 
 零页 OS 是我为 M5Stack Cardputer Zero 个人使用维护的 fork，上游是 [therezor 的 Gh0st OS](https://github.com/therezor/CardPuterZeroOS)。分支从 Gh0st OS v0.5.2 起步，按需引入上游改动。
 
-## 零页的特性
+以下内容介绍本地开发版。公开的 `zeropage` 分支目前包含 Gh0st OS 基线和零页文档。[当前交接记录](docs/ai/HANDOFF.md)记录了构建和真机验证进度。
 
-下表介绍零页开发版的特性。公开的 `zeropage` 分支目前包含 Gh0st OS 基线和零页文档。[当前交接记录](docs/ai/HANDOFF.md)记录了构建和真机验证进度。
+## 零页新增功能
 
 | 特性 | 用法 |
 | --- | --- |
 | 英文和简体中文 | 首次开机选择显示语言，也可在 **设置 → 系统 → 语言** 切换。 |
 | 本地化显示名称 | 文件管理器可以把 `Downloads` 显示为「下载」，磁盘上的目录仍用英文。应用提供中文名称时，启动器会显示该名称。 |
+
+## 从上游 Gh0st OS v0.6.0 beta 移植
+
+这些功能由上游开发，零页按需移植到 v0.5.2 基线上。详见[上游 v0.6.0 发布页](https://github.com/therezor/CardPuterZeroOS/releases/tag/v0.6.0)和[交接记录中的上游提交](docs/ai/HANDOFF.md#upstream-review)。
+
+| 上游功能 | 在零页中的支持范围 |
+| --- | --- |
 | 分享已保存的 Wi-Fi | 验证设备密码后，可以显示该网络的二维码。 |
 | USB 存储 | 在文件管理器打开 U 盘，拔出前可在其中弹出。设置里可以控制自动挂载。 |
 | USB 鼠标 | 支持用鼠标在主页打开条目、操作菜单和滚动。 |
 | HDMI 桌面 | 打开「桌面」即可在外接显示器启动 Sway 会话。 |
 
-开发版保留 v0.5.2 的系统密码弹窗，适用于系统能识别的应用提权请求。其他权限取决于应用及其请求方式。
-
-## Gh0st OS 基线
+## 继承自 Gh0st OS v0.5.2
 
 零页继承了 Gh0st OS 的键盘启动器、应用切换、应用沙箱、内置应用和 Cardputer Zero 商店支持。原版截图、快捷键、性能数据和发布说明见 [Gh0st OS v0.5.2 README](https://github.com/therezor/CardPuterZeroOS/tree/v0.5.2) 和[变更日志](CHANGELOG.md)。
+
+零页也保留 v0.5.2 的系统密码弹窗，适用于系统能识别的应用提权请求。其他权限取决于应用及其请求方式。
 
 ## 构建
 
