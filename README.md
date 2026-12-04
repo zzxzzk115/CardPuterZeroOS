@@ -1,9 +1,10 @@
 <div align="center">
 
-# 👻 Gh0st OS
+# ZeroPage OS · 零页 OS
 
-**A lean, private OS for the M5Stack CardputerZero.**
-Faster than stock, private by default, and every CardputerZero app still runs.
+**A personal-use fork of [Gh0st OS](https://github.com/therezor/CardPuterZeroOS) for the M5Stack CardputerZero.**
+
+零页 OS 是我为个人使用维护的 fork，基于上游 [therezor/CardPuterZeroOS](https://github.com/therezor/CardPuterZeroOS) 的 Gh0st OS。下方的版本下载和截图来自上游。
 
 [⬇️ Download v0.5.2 beta](https://github.com/therezor/CardPuterZeroOS/releases/tag/v0.5.2) ·
 [⚡ Flash in 5 minutes](#-flash-it) ·
