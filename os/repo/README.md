@@ -4,6 +4,19 @@
 
 ### GitHub Pages
 
+ZeroPage Stable is live on the fork's Pages site. The primary archive
+fingerprint is `41A0E6D9F0EF9159FF9D55C8558502271433FCF2`. The
+[source descriptor](https://zzxzzk115.github.io/CardPuterZeroOS/apt/zeropage.sources),
+[public key](https://zzxzzk115.github.io/CardPuterZeroOS/apt/zeropage-archive-keyring.pgp)
+and [signed index](https://zzxzzk115.github.io/CardPuterZeroOS/apt/dists/stable/InRelease)
+are served over HTTPS.
+
+ZeroPage Stable 已上线，主密钥指纹为
+`41A0E6D9F0EF9159FF9D55C8558502271433FCF2`。
+通过 HTTPS 下载[源配置](https://zzxzzk115.github.io/CardPuterZeroOS/apt/zeropage.sources)、
+[公钥](https://zzxzzk115.github.io/CardPuterZeroOS/apt/zeropage-archive-keyring.pgp)
+和[已签名索引](https://zzxzzk115.github.io/CardPuterZeroOS/apt/dists/stable/InRelease)。
+
 The fork has a manual **Publish ZeroPage Stable** workflow for the
 `zeropage` branch. Enable GitHub Actions as the Pages source and allow
 `zeropage` to deploy to the `github-pages` environment. Set the repository

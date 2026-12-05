@@ -6,12 +6,13 @@ packages at the tested versions. APT rejects the Gh0st OS archive, and
 Settings shows which sources are configured. The Store uses its own signed
 catalog and obtains app packages independently of the OS update source.
 
-ZeroPage can build an opt-in update snapshot with its own HTTPS path,
-archive key, `Origin: ZeroPage`, and scoped `Signed-By` entry. The image
-starts with Debian updates. The Updates app uses the ZeroPage snapshot
-when the owner installs its source and key. The [repository setup](../os/repo/README.md)
-covers signing, hosting and enabling it. Publish matched kernel, driver
-and firmware packages together and test installation on the older image
+ZeroPage Stable is an opt-in APT archive hosted on the fork's GitHub
+Pages. The Updates app reads it after the owner installs its source and
+key. The archive uses `Origin: ZeroPage` and a dedicated `Signed-By` key.
+See the [live source descriptor](https://zzxzzk115.github.io/CardPuterZeroOS/apt/zeropage.sources)
+and the [repository setup](../os/repo/README.md) for the archive fingerprint,
+device setup and publishing steps. Publish matched kernel, driver and
+firmware packages together and test installation on the older image
 before offering them to a device.
 
 The pictures come from `crates/gh0st-ui/examples/updates.rs`:
@@ -80,8 +81,8 @@ Only systemd runs them, as root.
 6. `apt-get -s upgrade --with-new-pkgs` lists what would change. One
    `apt-cache show` adds sizes and summaries.
 7. `apt-get -s autoremove` lists the unused packages (below).
-8. Each package lands in a group: Gh0st OS (origin Gh0st), Security
-   (Debian-Security) or System. It also gets a restart: the device for the
+8. The package list groups updates by source as ZeroPage OS, Debian
+   security, or Debian. It also gets a restart: the device for the
    kernel set, `libc6`, `systemd`, `libsystemd0`, `udev` and `dbus`, Gh0st
    for `gh0st`. Other packages, `gh0st-term` included, need none.
 9. Writes the state and posts, replaces or removes the notice.
@@ -269,12 +270,12 @@ The panel opens from 5 in the switcher and from the home menu. Enter opens
 the notice's app. 8 Clear clears one. Holding 4 clears all, as in the
 switcher.
 
-## Our apt repo
+## Upstream Gh0st OS APT archive
 
 `https://therezor.github.io/CardPuterZeroOS/apt`, suites `stable` and
 `edge`, component `main`.
 
-It holds our packages, the Raspberry Pi debs `lock.json` pins, and the
+It holds the upstream packages, the Raspberry Pi debs `lock.json` pins, and the
 stock app debs. A pinned deb with `use: repo` is published but not in the
 image: Store apps depend on it.
 
@@ -292,7 +293,7 @@ image: Store apps depend on it.
   the repo can't hold devices back.
 - **The key.** An Ed25519 primary kept offline, and a signing subkey in the
   `APT_SIGNING_KEY` Actions secret. The image ships the public key in
-  `/usr/share/keyrings/gh0st-archive-keyring.pgp` and prefers our origin
+  `/usr/share/keyrings/gh0st-archive-keyring.pgp` and prefers the Gh0st origin
   (`Pin: release o=Gh0st`, 990).
 - **Limits.** Pages takes 1 GB per site. CI fails the publish past 800 MB.
   Past that, the pool moves to release assets.
