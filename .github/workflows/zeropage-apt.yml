@@ -74,7 +74,7 @@ jobs:
           snapshots=(os/out/zeropage-feed-stable-*)
           [[ ${#snapshots[@]} == 1 && -s "${snapshots[0]}/apt/dists/stable/InRelease" ]]
           mkdir -p "$RUNNER_TEMP/zeropage-pages"
-          mv "${snapshots[0]}/apt" "$RUNNER_TEMP/zeropage-pages/apt"
+          cp -R "${snapshots[0]}/apt" "$RUNNER_TEMP/zeropage-pages/apt"
           cp "${snapshots[0]}/setup/zeropage.sources" "$RUNNER_TEMP/zeropage-pages/apt/"
           printf '<!doctype html><meta charset="utf-8"><title>ZeroPage OS</title><a href="apt/">ZeroPage OS APT</a>\n' \
             > "$RUNNER_TEMP/zeropage-pages/index.html"
