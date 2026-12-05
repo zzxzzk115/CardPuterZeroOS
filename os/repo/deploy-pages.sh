@@ -4,15 +4,20 @@
 set -euo pipefail
 
 api="repos/${GITHUB_REPOSITORY:?}"
-artifact=$(gh api "$api/actions/runs/${GITHUB_RUN_ID:?}/artifacts" --paginate +    --jq '.artifacts[] | select(.name == "github-pages" and (.expired | not)) | .id')
+artifact=$(gh api "$api/actions/runs/${GITHUB_RUN_ID:?}/artifacts" --paginate \
+    --jq '.artifacts[] | select(.name == "github-pages" and (.expired | not)) | .id')
 [[ $artifact =~ ^[0-9]+$ ]] || { echo "Expected one Pages artifact" >&2; exit 1; }
 
-oidc=$(curl -fsSL --max-time 20 -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?}" +    "${ACTIONS_ID_TOKEN_REQUEST_URL:?}" | jq -er .value)
+oidc=$(curl -fsSL --max-time 20 -H "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?}" \
+    "${ACTIONS_ID_TOKEN_REQUEST_URL:?}" | jq -er .value)
 printf '::add-mask::%s\n' "$oidc"
 
 tree=$(gh api "$api/git/commits/${GITHUB_SHA:?}" --jq .tree.sha)
-version=$(gh api -X POST "$api/git/commits" --jq .sha +    -f "message=Pages, run $GITHUB_RUN_ID.${GITHUB_RUN_ATTEMPT:?}" +    -f "tree=$tree" -f "parents[]=$GITHUB_SHA")
-deployment=$(gh api -X POST "$api/pages/deployments" -F "artifact_id=$artifact" +    -f "pages_build_version=$version" -f "oidc_token=$oidc")
+version=$(gh api -X POST "$api/git/commits" --jq .sha \
+    -f "message=Pages, run $GITHUB_RUN_ID.${GITHUB_RUN_ATTEMPT:?}" \
+    -f "tree=$tree" -f "parents[]=$GITHUB_SHA")
+deployment=$(gh api -X POST "$api/pages/deployments" -F "artifact_id=$artifact" \
+    -f "pages_build_version=$version" -f "oidc_token=$oidc")
 unset oidc
 id=$(jq -r '.id // (.status_url // "" | split("/") | last) // empty' <<< "$deployment")
 url=$(jq -r '.page_url // empty' <<< "$deployment")
