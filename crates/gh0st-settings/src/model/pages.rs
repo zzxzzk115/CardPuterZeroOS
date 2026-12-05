@@ -2,6 +2,7 @@
 //! filled by the shell (config, sysfs, the helpers' output); here it only
 //! becomes rows.
 
+use gh0st_core::i18n::{territory_name, tr, tr_arg, zone_city};
 use super::{Act, Body, Choice, Command, ConnField, Item, Line, Page, PageId, Setting, Value};
 use gh0st_core::apps::Layout;
 use gh0st_core::hotspot::{self, Security};
@@ -159,6 +160,8 @@ pub struct AppRow {
     /// For an app that runs as root: whether it may without the password.
     /// None for others, and for one run in a terminal, which can't be.
     pub root: Option<bool>,
+    /// Suppress automatic compatibility requests for this installed app.
+    pub root_compat_blocked: bool,
 }
 
 /// An app's sandbox rows: the switch, and what it may reach inside.
@@ -173,14 +176,14 @@ fn isolation_rows(a: &AppRow) -> Vec<Item> {
     if let Some(why) = why {
         let mut rows = vec![Item::new(
             "shield",
-            "Isolation",
+            tr("Isolation"),
             Value::Text(why.into()),
             Act::None,
         )];
         if let Some(granted) = a.root {
             rows.push(Item::new(
                 "lock-open",
-                "Root, no password",
+                tr("Root, no password"),
                 Value::Toggle(granted),
                 Act::Set(Setting::AppRoot(f())),
             ));
@@ -190,7 +193,7 @@ fn isolation_rows(a: &AppRow) -> Vec<Item> {
     let iso = a.isolation;
     let mut rows = vec![Item::new(
         "shield",
-        "Isolation",
+        tr("Isolation"),
         Value::Toggle(iso.sandbox),
         Act::Set(Setting::AppIsolate(f())),
     )];
@@ -198,19 +201,19 @@ fn isolation_rows(a: &AppRow) -> Vec<Item> {
         rows.extend([
             Item::new(
                 "globe",
-                "Network",
+                tr("Network"),
                 Value::Toggle(iso.grants.network),
                 Act::Set(Setting::AppNetwork(f())),
             ),
             Item::new(
                 "camera",
-                "Camera",
+                tr("Camera"),
                 Value::Toggle(iso.grants.camera),
                 Act::Set(Setting::AppCamera(f())),
             ),
             Item::new(
                 "mic",
-                "Microphone",
+                tr("Microphone"),
                 Value::Toggle(iso.grants.mic),
                 Act::Set(Setting::AppMic(f())),
             ),
@@ -220,7 +223,7 @@ fn isolation_rows(a: &AppRow) -> Vec<Item> {
     if a.input_methods {
         rows.push(Item::new(
             "keyboard",
-            "Input methods",
+            tr("Input methods"),
             Value::Toggle(iso.grants.input),
             Act::Set(Setting::AppInput(f())),
         ));
@@ -299,6 +302,8 @@ impl std::fmt::Debug for Hotspot {
 /// What the pages show. `None` means not known yet: a helper is still out.
 #[derive(Clone, Debug, Default)]
 pub struct State {
+    pub language: gh0st_core::i18n::Language,
+    pub pinyin_scheme: gh0st_app::PinyinScheme,
     pub brightness: Option<u8>,
     pub dark_secs: i64,
     pub volume: Option<u8>,
@@ -338,6 +343,8 @@ pub struct State {
     pub conns: Vec<(String, String)>,
     /// The profile open on a connection page.
     pub conn: Option<Conn>,
+    /// QR payload or an explanation while sharing a saved network.
+    pub wifi_qr: Option<Result<(String, String, String), String>>,
     pub ifaces: Vec<Iface>,
     pub hotspot: Hotspot,
     pub bt_on: bool,
@@ -361,6 +368,8 @@ pub struct State {
     pub dark_wifi: Option<i64>,
     /// The built-in Ethernet chip may suspend; None without it.
     pub usb_power: Option<bool>,
+    /// `gh0st.drives.automount`: the shell mounts drives as they plug in.
+    pub drive_automount: bool,
     /// The local date and time, "2026-11-21 14:32", when System opened.
     pub now: String,
     /// `gpu_mem` in config.txt, and what the firmware runs with now.
@@ -441,7 +450,7 @@ impl State {
         self.countries
             .iter()
             .find(|(c, _)| c == cc)
-            .map_or_else(|| cc.to_string(), |(_, n)| n.clone())
+            .map_or_else(|| cc.to_string(), |(_, n)| territory_name(cc, n).into())
     }
 
     pub fn active_ssid(&self) -> Option<&str> {
@@ -454,24 +463,24 @@ impl State {
 
 pub fn dark_wifi_label(secs: Option<i64>) -> String {
     match secs {
-        None => "Never".into(),
-        Some(s) => format!("After {} min", s / 60),
+        None => tr("Never").into(),
+        Some(s) => tr_arg("After {count} min", "{count}", s / 60),
     }
 }
 
 pub fn lock_after_label(secs: i64) -> String {
     match secs {
-        s if s < 0 => "By hand".into(),
-        0 => "At once".into(),
-        s => format!("{} min", s / 60),
+        s if s < 0 => tr("By hand").into(),
+        0 => tr("At once").into(),
+        s => tr_arg("{count} min", "{count}", s / 60),
     }
 }
 
 pub fn dark_label(secs: i64) -> String {
     match secs {
-        0 => "Never".into(),
-        s if s < 60 => format!("{s} s"),
-        s => format!("{} min", s / 60),
+        0 => tr("Never").into(),
+        s if s < 60 => tr_arg("{count} s", "{count}", s),
+        s => tr_arg("{count} min", "{count}", s / 60),
     }
 }
 
@@ -480,7 +489,7 @@ fn pct(p: Option<u8>) -> String {
 }
 
 fn on_off(on: bool) -> String {
-    if on { "On" } else { "Off" }.into()
+    tr(if on { "On" } else { "Off" }).into()
 }
 
 /// The wallpaper setting as the Appearance row shows it.
@@ -512,19 +521,19 @@ pub fn build(id: &PageId, s: &State) -> Page {
             Body::List(vec![
                 Item::new(
                     "sun",
-                    "Brightness",
+                    tr("Brightness"),
                     Value::Level(s.brightness.unwrap_or(0)),
                     Act::Set(Setting::Brightness),
                 ),
                 Item::new(
                     "clock",
-                    "Screen off after",
+                    tr("Screen off after"),
                     Value::Choice(dark_label(s.dark_secs)),
                     Act::Set(Setting::DarkTime),
                 ),
                 Item::new(
                     "wifi-off",
-                    "Wi-Fi off in the dark",
+                    tr("Wi-Fi off in the dark"),
                     Value::Choice(dark_wifi_label(s.dark_wifi)),
                     Act::Set(Setting::DarkWifi),
                 ),
@@ -536,7 +545,7 @@ pub fn build(id: &PageId, s: &State) -> Page {
             Body::List(vec![
                 Item::new(
                     "music",
-                    "Output",
+                    tr("Output"),
                     Value::Choice(
                         s.outputs
                             .iter()
@@ -548,14 +557,14 @@ pub fn build(id: &PageId, s: &State) -> Page {
                 ),
                 Item::new(
                     "volume-2",
-                    "Volume",
+                    tr("Volume"),
                     Value::Level(s.volume.unwrap_or(0)),
                     Act::Set(Setting::Volume),
                 ),
-                Item::new("", "Mute", Value::Toggle(s.muted), Act::Set(Setting::Mute)),
+                Item::new("", tr("Mute"), Value::Toggle(s.muted), Act::Set(Setting::Mute)),
                 Item::new(
                     "bell",
-                    "System sounds",
+                    tr("System sounds"),
                     Value::Toggle(s.sounds),
                     Act::Set(Setting::Sounds),
                 ),
@@ -567,38 +576,38 @@ pub fn build(id: &PageId, s: &State) -> Page {
             Body::List(vec![
                 Item::new(
                     "layout-grid",
-                    "Home layout",
-                    Value::Choice(s.layout.label().into()),
+                    tr("Home layout"),
+                    Value::Choice(tr(s.layout.label()).into()),
                     Act::Set(Setting::Layout),
                 ),
                 Item::new(
                     "palette",
-                    "Palette",
+                    tr("Palette"),
                     Value::Choice(s.palette.into()),
                     Act::Set(Setting::Palette),
                 ),
                 Item::new(
                     "images",
-                    "Wallpaper",
-                    Value::Choice(wallpaper_label(&s.wallpaper).into()),
+                    tr("Wallpaper"),
+                    Value::Choice(tr(wallpaper_label(&s.wallpaper)).into()),
                     Act::Set(Setting::Wallpaper),
                 ),
                 Item::new(
                     "folder",
-                    "Your picture",
+                    tr("Your picture"),
                     Value::Chevron,
                     Act::Open(PageId::Pictures),
                 ),
                 Item::new(
                     "arrow-left-right",
-                    "Animations",
+                    tr("Animations"),
                     Value::Toggle(s.animations),
                     Act::Set(Setting::Animations),
                 ),
                 Item::new(
                     "clock",
-                    "Clock",
-                    Value::Choice(if s.clock_24h { "24 h" } else { "12 h" }.into()),
+                    tr("Clock"),
+                    Value::Choice(tr(if s.clock_24h { "24 h" } else { "12 h" }).into()),
                     Act::Set(Setting::Clock),
                 ),
             ]),
@@ -609,7 +618,7 @@ pub fn build(id: &PageId, s: &State) -> Page {
             Body::List(if s.pictures.is_empty() {
                 vec![Item {
                     icon: Some("images"),
-                    label: "No pictures in ~/Pictures".into(),
+                    label: tr("No pictures in ~/Pictures").into(),
                     value: Value::None,
                     act: Act::None,
                     danger: false,
@@ -645,11 +654,11 @@ pub fn build(id: &PageId, s: &State) -> Page {
                             Value::None
                         } else {
                             Value::TextChevron(
-                                match (a.shown, a.background) {
+                                tr(match (a.shown, a.background) {
                                     (false, _) => "Hidden",
                                     (true, true) => "Runs in background",
                                     (true, false) => "",
-                                }
+                                })
                                 .into(),
                             )
                         },
@@ -684,33 +693,33 @@ pub fn build(id: &PageId, s: &State) -> Page {
                     vec![
                         Item::new(
                             "layout-grid",
-                            "Show on home",
+                            tr("Show on home"),
                             Value::Toggle(a.shown),
                             Act::Set(Setting::AppShown(f())),
                         ),
                         Item::new(
                             "palette",
-                            "Icon",
+                            tr("Icon"),
                             Value::Choice(icon_label(&a.icon)),
                             Act::Set(Setting::AppIcon(f())),
                         ),
                         Item::new(
                             "arrow-left-right",
-                            "Run in background",
+                            tr("Run in background"),
                             Value::Toggle(a.background),
                             Act::Set(Setting::AppBackground(f())),
                         ),
                         Item::new(
                             "pin",
-                            "Pinned",
+                            tr("Pin"),
                             Value::Toggle(a.pinned),
                             Act::Set(Setting::AppPinned(f())),
                         ),
                         Item::new(
                             "folder",
-                            "Folder",
+                            tr("Folder"),
                             Value::TextChevron(if a.folder.is_empty() {
-                                "None".into()
+                                tr("None").into()
                             } else {
                                 a.folder.clone()
                             }),
@@ -719,6 +728,12 @@ pub fn build(id: &PageId, s: &State) -> Page {
                     ]
                     .into_iter()
                     .chain(isolation_rows(&a))
+                    .chain((a.exempt.is_none() && a.isolation.sandbox).then(|| Item::new(
+                        "shield",
+                        tr("Block root compatibility prompts"),
+                        Value::Toggle(a.root_compat_blocked),
+                        Act::Set(Setting::AppBlockRootCompat(f())),
+                    )))
                     .collect(),
                 ),
                 vec![],
@@ -730,16 +745,19 @@ pub fn build(id: &PageId, s: &State) -> Page {
             vec![("U", "scan"), ("Del", "forget")],
         ),
         PageId::Network => ("Network", Body::List(network(s)), vec![]),
+        PageId::SavedWifi => ("Saved Wi-Fi", Body::List(saved_wifi(s)), vec![]),
         PageId::NetInfo => ("Network details", Body::Info(net_info(s)), vec![]),
         PageId::Hotspot => ("Hotspot", Body::List(hotspot(s)), vec![("U", "reload")]),
         PageId::HotspotQr => ("Join the hotspot", hotspot_qr(s), vec![]),
         PageId::Conn(name) => ("Connection", Body::List(conn(s, name)), vec![]),
+        PageId::WifiQr(_) => ("Share Wi-Fi", wifi_qr(s), vec![]),
         PageId::Bluetooth => (
             "Bluetooth",
             Body::List(bluetooth(s)),
             vec![("U", "scan"), ("Del", "forget")],
         ),
         PageId::System => ("System", Body::List(system(s)), vec![]),
+        PageId::Usb => ("USB", Body::List(usb(s)), vec![]),
         PageId::TimeZone(region) => ("Time zone", Body::List(zones(s, region.as_deref())), vec![]),
         PageId::CountryZones => ("Time zone", Body::List(country_zones(s)), vec![]),
         PageId::Advanced => ("Advanced", Body::List(advanced(s)), vec![]),
@@ -752,13 +770,13 @@ pub fn build(id: &PageId, s: &State) -> Page {
                     .enumerate()
                     .map(|(i, d)| {
                         let value = if d.app.is_empty() {
-                            "None".to_string()
+                            tr("None").to_string()
                         } else {
                             d.app.clone()
                         };
                         Item::new(
                             d.icon,
-                            d.label,
+                            tr(d.label),
                             Value::TextChevron(value),
                             Act::Open(PageId::DefaultFor(i)),
                         )
@@ -783,7 +801,7 @@ pub fn build(id: &PageId, s: &State) -> Page {
             if d.picked {
                 items.push(Item::new(
                     "rotate-cw",
-                    "Built-in choice",
+                    tr("Built-in choice"),
                     Value::None,
                     Act::Run(Command::ResetDefault(*i)),
                 ));
@@ -791,7 +809,7 @@ pub fn build(id: &PageId, s: &State) -> Page {
             if items.is_empty() {
                 items.push(Item::new(
                     "info",
-                    "No app opens these",
+                    tr("No app opens these"),
                     Value::None,
                     Act::None,
                 ));
@@ -808,6 +826,8 @@ pub fn build(id: &PageId, s: &State) -> Page {
         }
         PageId::Choose(c) => (
             match c {
+                Choice::Language => "Language",
+                Choice::PinyinScheme => "Pinyin scheme",
                 Choice::GpuMem => "GPU memory",
                 Choice::CpuMode => "CPU mode",
                 Choice::Logs => "Logs",
@@ -840,7 +860,7 @@ pub fn build(id: &PageId, s: &State) -> Page {
             .find(|a| a.file == *file)
             .map_or_else(|| title.to_string(), |a| a.name.clone()),
         PageId::Conn(name) => name.clone(),
-        _ => title.into(),
+        _ => tr(title).into(),
     };
     Page { title, body, keys }
 }
@@ -850,64 +870,65 @@ fn root(s: &State) -> Vec<Item> {
         Item::new(icon, label, Value::TextChevron(value), Act::Open(page))
     };
     let wifi = if s.hotspot.on {
-        "Hotspot".into()
+        tr("Hotspot").into()
     } else if !s.wifi_on {
-        "Off".into()
+        tr("Off").into()
     } else {
-        s.active_ssid().unwrap_or("Not connected").into()
+        s.active_ssid().unwrap_or_else(|| tr("Not connected")).into()
     };
     let sound = if s.muted {
-        "Muted".into()
+        tr("Muted").into()
     } else {
         pct(s.volume)
     };
     vec![
-        link("wifi", "Wi-Fi", wifi, PageId::Wifi),
+        link("wifi", tr("Wi-Fi"), wifi, PageId::Wifi),
         link(
             "radio-tower",
-            "Hotspot",
+            tr("Hotspot"),
             on_off(s.hotspot.on),
             PageId::Hotspot,
         ),
         link(
             "network",
-            "Network",
+            tr("Network"),
             s.ip().unwrap_or("").into(),
             PageId::Network,
         ),
-        link("bluetooth", "Bluetooth", on_off(s.bt_on), PageId::Bluetooth),
-        link("sun", "Display", pct(s.brightness), PageId::Display),
-        link("volume-2", "Sound", sound, PageId::Sound),
+        link("bluetooth", tr("Bluetooth"), on_off(s.bt_on), PageId::Bluetooth),
+        link("sun", tr("Display"), pct(s.brightness), PageId::Display),
+        link("volume-2", tr("Sound"), sound, PageId::Sound),
+        link("usb", "USB", String::new(), PageId::Usb),
         link(
             "palette",
-            "Appearance",
+            tr("Appearance"),
             s.palette.into(),
             PageId::Appearance,
         ),
         link(
             "layout-grid",
-            "Apps",
+            tr("Apps"),
             s.apps.iter().filter(|a| a.shown).count().to_string(),
             PageId::Apps,
         ),
-        link("file", "Default apps", String::new(), PageId::DefaultApps),
-        link("settings", "System", String::new(), PageId::System),
-        link("shield", "Privacy", s.logs.label().into(), PageId::Privacy),
-        link("info", "About", String::new(), PageId::About),
+        link("file", tr("Default apps"), String::new(), PageId::DefaultApps),
+        link("settings", tr("System"), String::new(), PageId::System),
+        link("shield", tr("Privacy"), tr(s.logs.label()).into(), PageId::Privacy),
+        link("info", tr("About"), String::new(), PageId::About),
     ]
 }
 
 fn wifi(s: &State) -> Vec<Item> {
     let mut out = vec![Item::new(
         "wifi",
-        "Wi-Fi",
+        tr("Wi-Fi"),
         Value::Toggle(s.wifi_on),
         Act::Set(Setting::WifiRadio),
     )];
     if s.hotspot.on {
         out.push(Item::new(
             "radio-tower",
-            "Hotspot is on",
+            tr("Hotspot is on"),
             Value::Chevron,
             Act::Open(PageId::Hotspot),
         ));
@@ -922,7 +943,7 @@ fn wifi(s: &State) -> Vec<Item> {
             icon: Some(if n.active { "check" } else { "" }),
             label: n.ssid.clone(),
             value: if busy {
-                Value::Text("Joining\u{2026}".into())
+                Value::Text(tr("Joining\u{2026}").into())
             } else {
                 Value::Signal {
                     level: n.bars,
@@ -939,14 +960,14 @@ fn wifi(s: &State) -> Vec<Item> {
     }
     out.push(Item {
         icon: Some("search"),
-        label: "Join hidden network".into(),
+        label: tr("Join hidden network").into(),
         value: Value::Chevron,
         act: Act::Run(Command::JoinHidden),
         danger: false,
     });
     out.push(Item::new(
         "battery-full",
-        "Power saving",
+        tr("Power saving"),
         Value::Toggle(s.nm.wifi_powersave),
         Act::Set(Setting::WifiPowersave),
     ));
@@ -957,41 +978,41 @@ fn wifi(s: &State) -> Vec<Item> {
 fn hotspot(s: &State) -> Vec<Item> {
     let h = &s.hotspot;
     let toggle = match h.busy {
-        Some(word) => Value::Text(word.into()),
+        Some(word) => Value::Text(tr(word).into()),
         None => Value::Toggle(h.on),
     };
-    let unset = || "Made when first on".to_string();
+    let unset = || tr("Made when first on").to_string();
     let mut out = vec![
-        Item::new("radio-tower", "Hotspot", toggle, Act::Set(Setting::Hotspot)),
+        Item::new("radio-tower", tr("Hotspot"), toggle, Act::Set(Setting::Hotspot)),
         Item::new(
             "pencil",
-            "Name",
+            tr("Name"),
             Value::TextChevron(h.name.clone().unwrap_or_else(unset)),
             Act::Run(Command::HotspotName),
         ),
         Item::new(
             "lock",
-            "Password",
+            tr("Password"),
             Value::TextChevron(h.psk.as_ref().map_or_else(unset, |_| "\u{2022}".repeat(8))),
             Act::Run(Command::HotspotPassword),
         ),
         Item::new(
             "shield",
-            "Security",
-            Value::Choice(h.security.label().into()),
+            tr("Security"),
+            Value::Choice(tr(h.security.label()).into()),
             Act::Set(Setting::HotspotSecurity),
         ),
         if h.name.is_some() && h.psk.is_some() {
             Item::new(
                 "qr-code",
-                "Show QR code",
+                tr("Show QR code"),
                 Value::Chevron,
                 Act::Open(PageId::HotspotQr),
             )
         } else {
             Item::new(
                 "qr-code",
-                "Show QR code",
+                tr("Show QR code"),
                 Value::Off("turn it on first"),
                 Act::None,
             )
@@ -1001,7 +1022,7 @@ fn hotspot(s: &State) -> Vec<Item> {
         let n = h
             .clients
             .map_or_else(|| "\u{2026}".into(), |n| n.to_string());
-        out.push(Item::new("user", "Devices", Value::Text(n), Act::None));
+        out.push(Item::new("user", tr("Devices"), Value::Text(n), Act::None));
     }
     out
 }
@@ -1021,10 +1042,31 @@ fn hotspot_qr(s: &State) -> Body {
     }
 }
 
+fn wifi_qr(s: &State) -> Body {
+    match &s.wifi_qr {
+        Some(Ok((name, password, text))) => Body::Qr {
+            text: text.clone(),
+            lines: vec![
+                ("Network".into(), name.clone()),
+                (
+                    "Password".into(),
+                    if password.is_empty() {
+                        tr("None").into()
+                    } else {
+                        password.clone()
+                    },
+                ),
+            ],
+        },
+        Some(Err(message)) => Body::Info(vec![Line::Wide(tr(message).into())]),
+        None => Body::Info(vec![Line::Wide(tr("Reading network...").into())]),
+    }
+}
+
 /// The servers as the page shows them, or "Automatic".
 pub fn dns_label(dns: &str) -> String {
     if dns.is_empty() {
-        "Automatic".into()
+        tr("Automatic").into()
     } else {
         dns.replace(',', ", ")
     }
@@ -1039,25 +1081,25 @@ fn network(s: &State) -> Vec<Item> {
     let dns = Item::new(
         "globe",
         "DNS",
-        Value::Choice(if custom { "Custom" } else { "Automatic" }.into()),
+        Value::Choice(tr(if custom { "Custom" } else { "Automatic" }).into()),
         Act::Set(Setting::Dns),
     );
     let servers = if custom {
         Item::new(
             "",
-            "Servers",
+            tr("Servers"),
             Value::TextChevron(dns_label(&s.nm.dns)),
             Act::Run(Command::DnsServers),
         )
     } else {
-        Item::new("", "Servers", Value::Off("the network's"), Act::None)
+        Item::new("", tr("Servers"), Value::Off("the network's"), Act::None)
     };
     let devices = s.ifaces.iter().map(|i| {
         let wifi = i.name.starts_with("wl");
         if i.connection == hotspot::CONN {
             return Item::new(
                 "radio-tower",
-                format!("{} \u{00b7} Hotspot", i.name),
+                format!("{} · {}", i.name, tr("Hotspot")),
                 Value::TextChevron(hotspot::ADDRESS.into()),
                 Act::Open(PageId::Hotspot),
             );
@@ -1073,7 +1115,7 @@ fn network(s: &State) -> Vec<Item> {
                 .map(|(n, _)| PageId::Conn(n.clone()))
         };
         let value = if i.ipv4.is_empty() {
-            i.state.clone()
+            tr(&i.state).to_owned()
         } else {
             i.ipv4.split('/').next().unwrap_or(&i.ipv4).to_string()
         };
@@ -1095,14 +1137,37 @@ fn network(s: &State) -> Vec<Item> {
     });
     let details = Item::new(
         "info",
-        "Network details",
+        tr("Network details"),
         Value::Chevron,
         Act::Open(PageId::NetInfo),
+    );
+    let saved = Item::new(
+        "wifi",
+        tr("Saved Wi-Fi"),
+        Value::Chevron,
+        Act::Open(PageId::SavedWifi),
     );
     [dns, servers]
         .into_iter()
         .chain(devices)
-        .chain([details])
+        .chain([details, saved])
+        .collect()
+}
+
+fn saved_wifi(s: &State) -> Vec<Item> {
+    if s.profiles.is_empty() {
+        return vec![Item::new("", tr("No saved networks"), Value::None, Act::None)];
+    }
+    s.profiles
+        .iter()
+        .map(|name| {
+            Item::new(
+                "wifi",
+                name,
+                Value::Chevron,
+                Act::Open(PageId::Conn(name.clone())),
+            )
+        })
         .collect()
 }
 
@@ -1121,15 +1186,15 @@ fn net_info(s: &State) -> Vec<Line> {
             "ethernet" => "Ethernet",
             _ => "Link",
         };
-        out.push(Line::Head(format!("{what} {}", i.name)));
-        out.push(line("State", &i.state));
+        out.push(Line::Head(format!("{} {}", tr(what), i.name)));
+        out.push(line("State", tr(&i.state)));
         if !i.connection.is_empty() {
             out.push(line("Network", &i.connection));
         }
         if i.kind == "wifi"
             && let Some(n) = s.networks.iter().find(|n| n.active)
         {
-            out.push(line("Signal", &format!("{} of 4 bars", n.bars)));
+            out.push(line("Signal", &tr_arg("{count} of 4 bars", "{count}", n.bars)));
         }
         if !i.ipv4.is_empty() {
             out.push(line("IPv4", &i.ipv4));
@@ -1163,18 +1228,18 @@ fn net_info(s: &State) -> Vec<Line> {
         }
     }
     if s.ifaces.is_empty() {
-        out.push(line("Network", "Reading\u{2026}"));
+        out.push(line("Network", tr("Reading\u{2026}")));
     }
     out
 }
 
 fn conn(s: &State, name: &str) -> Vec<Item> {
     let Some(c) = s.conn.as_ref().filter(|c| c.name == name) else {
-        return vec![Item::new("", "Reading\u{2026}", Value::None, Act::None)];
+        return vec![Item::new("", tr("Reading\u{2026}"), Value::None, Act::None)];
     };
     let shown = |v: &str, fallback: &str| {
         if v.is_empty() {
-            fallback.to_string()
+            tr(fallback).to_string()
         } else {
             v.to_string()
         }
@@ -1188,25 +1253,25 @@ fn conn(s: &State, name: &str) -> Vec<Item> {
     let mut items = vec![
         Item::new(
             "check",
-            "Connect on its own",
+            tr("Connect on its own"),
             Value::Toggle(c.autoconnect),
             Act::Set(Setting::ConnAuto),
         ),
         Item::new(
             "network",
             "IPv4",
-            Value::Choice(if c.manual { "Manual" } else { "Automatic" }.into()),
+            Value::Choice(tr(if c.manual { "Manual" } else { "Automatic" }).into()),
             Act::Set(Setting::ConnMethod),
         ),
         Item::new(
             "",
-            "Address",
+            tr("Address"),
             Value::TextChevron(address),
             Act::Run(Command::ConnEdit(ConnField::Address)),
         ),
         Item::new(
             "",
-            "Gateway",
+            tr("Gateway"),
             Value::TextChevron(shown(
                 &c.gateway,
                 if auto_ip { "Automatic" } else { "None" },
@@ -1226,13 +1291,13 @@ fn conn(s: &State, name: &str) -> Vec<Item> {
         },
         Item::new(
             "shield",
-            "MAC address",
+            tr("MAC address"),
             Value::Choice(super::net::mac_label(&c.mac)),
             Act::Set(Setting::ConnMac),
         ),
         Item::new(
             "arrow-left-right",
-            "Reconnect",
+            tr("Reconnect"),
             Value::None,
             Act::Run(Command::ConnUp),
         ),
@@ -1240,11 +1305,17 @@ fn conn(s: &State, name: &str) -> Vec<Item> {
     // NetworkManager makes the cable's profile itself, and once that one is
     // deleted it never makes it again: the cable would stay off for good.
     if c.wifi {
+        items.push(Item::new(
+            "qr-code",
+            tr("Share Wi-Fi"),
+            Value::None,
+            Act::Open(PageId::WifiQr(name.to_string())),
+        ));
         items.push(Item {
             danger: true,
             ..Item::new(
                 "power",
-                "Forget",
+                tr("Forget"),
                 Value::None,
                 Act::Run(Command::ConnForget),
             )
@@ -1256,7 +1327,7 @@ fn conn(s: &State, name: &str) -> Vec<Item> {
 fn bluetooth(s: &State) -> Vec<Item> {
     let mut out = vec![Item::new(
         "bluetooth",
-        "Bluetooth",
+        tr("Bluetooth"),
         Value::Toggle(s.bt_on),
         Act::Set(Setting::Bluetooth),
     )];
@@ -1278,16 +1349,16 @@ fn bluetooth(s: &State) -> Vec<Item> {
         out.push(Item {
             icon: Some(if d.connected { "check" } else { "" }),
             label: d.label().to_string(),
-            value: Value::Text(state.into()),
+            value: Value::Text(tr(state).into()),
             act: Act::Run(Command::Device(d.path.clone())),
             danger: false,
         });
     }
     out.push(Item {
         icon: Some("search"),
-        label: "Scan for devices".into(),
+        label: tr("Scan for devices").into(),
         value: if s.bt_scanning {
-            Value::Text("Scanning\u{2026}".into())
+            Value::Text(tr("Scanning\u{2026}").into())
         } else {
             Value::None
         },
@@ -1307,32 +1378,32 @@ pub fn privacy(s: &State) -> Vec<Item> {
     let mut v = vec![
         set(
             "tag",
-            "Send device name",
+            tr("Send device name"),
             s.nm.send_hostname,
             Setting::SendHostname,
         ),
         set(
             "globe",
-            "IPv6 privacy address",
+            tr("IPv6 privacy address"),
             s.nm.ip6_privacy,
             Setting::Ip6Privacy,
         ),
         set(
             "copy",
-            "Keep copied text when locked",
+            tr("Keep copied text when locked"),
             s.clipboard_keep,
             Setting::ClipboardKeep,
         ),
         set(
             "clock",
-            "Remember recent files",
+            tr("Remember recent files"),
             s.recent_remember,
             Setting::RecentRemember,
         ),
         Item::new(
             "hard-drive",
-            "Keep logs",
-            Value::TextChevron(s.logs.label().into()),
+            tr("Keep logs"),
+            Value::TextChevron(tr(s.logs.label()).into()),
             Act::Open(PageId::Choose(Choice::Logs)),
         ),
     ];
@@ -1343,7 +1414,7 @@ pub fn privacy(s: &State) -> Vec<Item> {
             danger: true,
             ..Item::new(
                 "trash-2",
-                "Clear recent files",
+                tr("Clear recent files"),
                 Value::Text(s.recent_count.to_string()),
                 Act::Run(Command::ClearRecent),
             )
@@ -1357,10 +1428,10 @@ pub fn privacy(s: &State) -> Vec<Item> {
 pub fn updates_value(u: &gh0st_core::update::State) -> String {
     use gh0st_core::update::Outcome;
     match u.outcome {
-        _ if !u.packages.is_empty() => format!("{} ready", u.packages.len()),
+        _ if !u.packages.is_empty() => tr_arg("{count} ready", "{count}", u.packages.len()),
         Outcome::None if u.checked == 0 => String::new(),
-        Outcome::Ok | Outcome::None => "Up to date".into(),
-        _ => "Not checked".into(),
+        Outcome::Ok | Outcome::None => tr("Up to date").into(),
+        _ => tr("Not checked").into(),
     }
 }
 
@@ -1371,18 +1442,18 @@ fn updates(s: &State) -> Vec<Item> {
         _ if !u.packages.is_empty() => {
             let n = u.packages.len();
             let label = if n == 1 {
-                "1 update ready".to_string()
+                tr("1 update ready").to_string()
             } else {
-                format!("{n} updates ready")
+                tr_arg("{count} updates ready", "{count}", n)
             };
             (label, update::size_text(u.download()))
         }
-        Outcome::None if u.checked == 0 => ("Not checked yet".into(), String::new()),
-        Outcome::Ok | Outcome::None => ("Up to date".into(), String::new()),
-        _ => (u.why.clone(), String::new()),
+        Outcome::None if u.checked == 0 => (tr("Not checked yet").into(), String::new()),
+        Outcome::Ok | Outcome::None => (tr("Up to date").into(), String::new()),
+        _ => (tr(&u.why).to_owned(), String::new()),
     };
     let last = if u.checked == 0 {
-        "Never".to_string()
+        tr("Never").to_string()
     } else {
         check_time(u.checked, s.clock_24h)
     };
@@ -1395,17 +1466,17 @@ fn updates(s: &State) -> Vec<Item> {
         ),
         Item::new(
             "refresh-cw",
-            "Check daily",
+            tr("Check daily"),
             Value::Toggle(s.update_daily.unwrap_or(true)),
             Act::Set(Setting::UpdateDaily),
         ),
         Item::new(
             "flag",
-            "Channel",
-            Value::Choice(update::channel_name(&u.channel).into()),
-            Act::Set(Setting::UpdateChannel),
+            tr("Update sources"),
+            Value::Text(update::channel_name(&u.channel).into()),
+            Act::None,
         ),
-        Item::new("clock", "Last check", Value::Text(last), Act::None),
+        Item::new("clock", tr("Last check"), Value::Text(last), Act::None),
     ]
 }
 
@@ -1416,7 +1487,7 @@ fn check_time(epoch: u64, h24: bool) -> String {
     let now = rt::local_at(gh0st_core::notify::now_secs() as i64);
     let clock = rt::clock_format(t.hour, t.minute, h24);
     if (t.year, t.yday) == (now.year, now.yday) {
-        format!("Today {clock}")
+        tr_arg("Today {time}", "{time}", clock)
     } else {
         format!("{} {} {clock}", t.day, rt::month_short(t.month))
     }
@@ -1427,26 +1498,26 @@ fn look(s: &State) -> Vec<Item> {
     vec![
         Item::new(
             "tag",
-            "Device name",
+            tr("Device name"),
             Value::TextChevron(s.hostname.clone()),
             Act::Run(Command::DeviceName),
         ),
         Item::new(
             "layout-grid",
-            "Home layout",
-            Value::Choice(s.layout.label().into()),
+            tr("Home layout"),
+            Value::Choice(tr(s.layout.label()).into()),
             Act::Set(Setting::Layout),
         ),
         Item::new(
             "palette",
-            "Palette",
+            tr("Palette"),
             Value::Choice(s.palette.into()),
             Act::Set(Setting::Palette),
         ),
         Item::new(
             "clock",
-            "Clock",
-            Value::Choice(if s.clock_24h { "24 h" } else { "12 h" }.into()),
+            tr("Clock"),
+            Value::Choice(tr(if s.clock_24h { "24 h" } else { "12 h" }).into()),
             Act::Set(Setting::Clock),
         ),
     ]
@@ -1472,13 +1543,25 @@ fn system(s: &State) -> Vec<Item> {
     vec![
         Item::new(
             "globe",
-            "Time zone",
+            tr("Language"),
+            Value::TextChevron(s.language.name().into()),
+            Act::Open(PageId::Choose(Choice::Language)),
+        ),
+        Item::new(
+            "keyboard",
+            tr("Pinyin scheme"),
+            Value::TextChevron(s.pinyin_scheme.name().into()),
+            Act::Open(PageId::Choose(Choice::PinyinScheme)),
+        ),
+        Item::new(
+            "globe",
+            tr("Time zone"),
             Value::TextChevron(s.zone.clone()),
             Act::Open(PageId::TimeZone(None)),
         ),
         Item::new(
             "clock",
-            "Network time",
+            tr("Network time"),
             Value::Toggle(s.network_time),
             Act::Set(Setting::NetworkTime),
         ),
@@ -1490,39 +1573,39 @@ fn system(s: &State) -> Vec<Item> {
         ),
         Item::new(
             "clock",
-            "Date and time",
+            tr("Date and time"),
             Value::TextChevron(s.now.clone()),
             Act::Run(Command::SetTime),
         ),
         Item::new(
             "lock",
-            "Password",
+            tr("Password"),
             Value::Chevron,
             Act::Run(Command::Password),
         ),
         Item::new(
             "lock",
-            "Unlock with password",
+            tr("Unlock with password"),
             Value::Toggle(s.lock_password),
             Act::Set(Setting::LockPassword),
         ),
         Item::new(
             "timer",
-            "Lock after",
+            tr("Lock after"),
             Value::Choice(lock_after_label(s.lock_after)),
             Act::Set(Setting::LockAfter),
         ),
         Item::new(
             "download",
-            "Updates",
+            tr("Updates"),
             Value::TextChevron(updates_value(&s.updates)),
             Act::Open(PageId::Updates),
         ),
         Item::new(
             "sliders-horizontal",
-            "Advanced",
+            tr("Advanced"),
             Value::TextChevron(if s.restart_needed() {
-                "Restart needed".into()
+                tr("Restart needed").into()
             } else {
                 String::new()
             }),
@@ -1530,8 +1613,26 @@ fn system(s: &State) -> Vec<Item> {
         ),
         // No Power off: the side switch shuts down in full, and a power off
         // from here would only halt with the power still on.
-        Item::new("power", "Restart", Value::None, Act::Run(Command::Restart)),
+        Item::new("power", tr("Restart"), Value::None, Act::Run(Command::Restart)),
     ]
+}
+
+fn usb(s: &State) -> Vec<Item> {
+    let mut out = vec![Item::new(
+        "hard-drive",
+        tr("Auto-mount drives"),
+        Value::Toggle(s.drive_automount),
+        Act::Set(Setting::DriveAutomount),
+    )];
+    if let Some(on) = s.usb_power {
+        out.push(Item::new(
+            "usb",
+            tr("USB power saving"),
+            Value::Toggle(on),
+            Act::Set(Setting::UsbPower),
+        ));
+    }
+    out
 }
 
 fn advanced(s: &State) -> Vec<Item> {
@@ -1539,39 +1640,39 @@ fn advanced(s: &State) -> Vec<Item> {
     let gpu = match s.gpu_mem {
         GpuMem::Set(n) => Item::new(
             "memory-stick",
-            "GPU memory",
+            tr("GPU memory"),
             Value::TextChevron(format!("{n} MB")),
             pick(Choice::GpuMem),
         ),
         GpuMem::Absent => Item::new(
             "memory-stick",
-            "GPU memory",
-            Value::TextChevron("Default".into()),
+            tr("GPU memory"),
+            Value::TextChevron(tr("Default").into()),
             pick(Choice::GpuMem),
         ),
         GpuMem::Unsupported => Item::new(
             "memory-stick",
-            "GPU memory",
-            Value::Text("Set by hand".into()),
+            tr("GPU memory"),
+            Value::Text(tr("Set by hand").into()),
             Act::None,
         ),
     };
     let cpu = match CpuMode::from_governor(&s.governor) {
-        Some(m) => m.label().to_string(),
-        None if s.governor.is_empty() => "Unknown".into(),
+        Some(m) => tr(m.label()).to_string(),
+        None if s.governor.is_empty() => tr("Unknown").into(),
         None => s.governor.clone(),
     };
     let mut out = vec![
         gpu,
         Item::new(
             "arrow-up-down",
-            "Swap",
+            tr("Swap"),
             Value::TextChevron(swap_size(s)),
             Act::Open(PageId::Swap),
         ),
         Item::new(
             "flag",
-            "Wi-Fi country",
+            tr("Wi-Fi country"),
             Value::TextChevron(
                 s.country
                     .as_deref()
@@ -1581,30 +1682,22 @@ fn advanced(s: &State) -> Vec<Item> {
         ),
         Item::new(
             "cpu",
-            "CPU mode",
+            tr("CPU mode"),
             Value::TextChevron(cpu),
             pick(Choice::CpuMode),
         ),
         Item::new(
             "tag",
-            "Device name",
+            tr("Device name"),
             Value::TextChevron(s.hostname.clone()),
             Act::Run(Command::DeviceName),
         ),
     ];
-    if let Some(on) = s.usb_power {
-        out.push(Item::new(
-            "usb",
-            "USB power saving",
-            Value::Toggle(on),
-            Act::Set(Setting::UsbPower),
-        ));
-    }
     // Last, so the rows above keep their places when it comes and goes.
     if s.restart_needed() {
         out.push(Item::new(
             "rotate-cw",
-            "Restart to apply",
+            tr("Restart to apply"),
             Value::None,
             Act::Run(Command::Restart),
         ));
@@ -1614,7 +1707,7 @@ fn advanced(s: &State) -> Vec<Item> {
 
 fn swap_size(s: &State) -> String {
     match s.swap_shown() {
-        Some(0) => "Off".into(),
+        Some(0) => tr("Off").into(),
         Some(n) => format!("{n} MB"),
         None => "\u{2026}".into(),
     }
@@ -1625,13 +1718,13 @@ fn swap(s: &State) -> Vec<Item> {
     let mut out = vec![
         Item::new(
             "memory-stick",
-            "Size",
+            tr("Size"),
             Value::TextChevron(swap_size(s)),
             Act::Run(Command::SwapSize),
         ),
         Item::new(
             "zoom-out",
-            "Compression",
+            tr("Compression"),
             Value::TextChevron(known(
                 s.swap_comp.clone().or_else(|| s.swap_comp_running.clone()),
             )),
@@ -1639,7 +1732,7 @@ fn swap(s: &State) -> Vec<Item> {
         ),
         Item::new(
             "arrow-left-right",
-            "Swappiness",
+            tr("Swappiness"),
             Value::TextChevron(known(s.swappiness.map(|n| n.to_string()))),
             Act::Open(PageId::Choose(Choice::Swappiness)),
         ),
@@ -1647,7 +1740,7 @@ fn swap(s: &State) -> Vec<Item> {
     if s.swap_restart_needed() {
         out.push(Item::new(
             "rotate-cw",
-            "Restart to apply",
+            tr("Restart to apply"),
             Value::None,
             Act::Run(Command::Restart),
         ));
@@ -1668,7 +1761,7 @@ fn swappiness_note(n: u32) -> &'static str {
     match n {
         10 => "Drops file cache first",
         60 => "Kernel default",
-        100 => "Gh0st OS default",
+        100 => "ZeroPage OS default",
         150 => "Swaps apps sooner",
         200 => "Swaps apps first",
         _ => "",
@@ -1699,11 +1792,28 @@ fn options(s: &State, c: Choice) -> Vec<Item> {
     let row = |label: String, note: &str, word: String, here: bool| Item {
         icon: Some(if here { "check" } else { "" }),
         label,
-        value: Value::Text(note.into()),
+        value: Value::Text(tr(note).into()),
         act: Act::Run(Command::Choose(c, word)),
         danger: false,
     };
     match c {
+        Choice::Language => gh0st_core::i18n::Language::ALL
+            .iter()
+            .map(|&language| {
+                row(language.choice_name().into(), "", language.code().into(), s.language == language)
+            })
+            .collect(),
+        Choice::PinyinScheme => gh0st_app::PinyinScheme::ALL
+            .into_iter()
+            .map(|scheme| {
+                row(
+                    scheme.name().into(),
+                    "",
+                    scheme.code().into(),
+                    s.pinyin_scheme == scheme,
+                )
+            })
+            .collect(),
         Choice::GpuMem => sysconf::GPU_MEMS
             .iter()
             .map(|&mb| {
@@ -1721,7 +1831,7 @@ fn options(s: &State, c: Choice) -> Vec<Item> {
                 .iter()
                 .map(|&m| {
                     row(
-                        m.label().into(),
+                        tr(m.label()).into(),
                         cpu_note(m),
                         m.verb().into(),
                         now == Some(m),
@@ -1731,7 +1841,7 @@ fn options(s: &State, c: Choice) -> Vec<Item> {
         }
         Choice::Logs => Logs::ALL
             .iter()
-            .map(|&l| row(l.label().into(), l.note(), l.verb().into(), s.logs == l))
+            .map(|&l| row(tr(l.label()).into(), l.note(), l.verb().into(), s.logs == l))
             .collect(),
         Choice::Compression => {
             let now = s.swap_comp.as_deref().or(s.swap_comp_running.as_deref());
@@ -1774,7 +1884,7 @@ fn countries(s: &State) -> Vec<Item> {
     let here = s.country.as_deref();
     let q = s.country_query.trim().to_lowercase();
     let mark = |yes: bool| Some(if yes { "check" } else { "" });
-    let rank = |cc: &str, name: &str| -> Option<u16> {
+    let rank = |cc: &str, name: &str, translated: &str| -> Option<u16> {
         if q.is_empty() {
             return Some(0);
         }
@@ -1782,10 +1892,14 @@ fn countries(s: &State) -> Vec<Item> {
             .chain(gh0st_core::sysconf::country_aliases(cc).iter().copied())
             .map(str::to_lowercase)
             .collect();
-        if name.to_lowercase() == q || others.contains(&q) {
+        if name.to_lowercase() == q || translated == q || others.contains(&q) {
             return Some(0);
         }
-        let named = gh0st_core::search::score(&name.to_lowercase(), &q).map(|x| u16::from(x) + 1);
+        let named = [name, translated]
+            .iter()
+            .filter_map(|n| gh0st_core::search::score(&n.to_lowercase(), &q))
+            .map(|x| u16::from(x) + 1)
+            .min();
         let other = others
             .iter()
             .filter_map(|o| gh0st_core::search::score(o, &q))
@@ -1795,27 +1909,30 @@ fn countries(s: &State) -> Vec<Item> {
     };
     let mut rows: Vec<(u16, usize, Item)> = Vec::new();
     if s.country_skip {
-        if let Some(r) = rank("", "Skip for now").or_else(|| rank("", "world")) {
+        if let Some(r) = rank("", "Skip for now", tr("Skip for now"))
+            .or_else(|| rank("", "world", tr("world")))
+        {
             rows.push((
                 r,
                 0,
                 Item::new(
                     "",
-                    "Skip for now",
-                    Value::Text("world".into()),
+                    tr("Skip for now"),
+                    Value::Text(tr("world").into()),
                     Act::Run(Command::SkipCountry),
                 ),
             ));
         }
     }
     for (i, (cc, name)) in s.countries.iter().enumerate() {
-        if let Some(r) = rank(cc, name) {
+        let translated = territory_name(cc, name);
+        if let Some(r) = rank(cc, name, translated) {
             rows.push((
                 r,
                 i + 1,
                 Item {
                     icon: mark(here == Some(cc.as_str())),
-                    label: name.clone(),
+                    label: translated.into(),
                     value: Value::Text(cc.clone()),
                     act: Act::Run(Command::SetCountry(cc.clone())),
                     danger: false,
@@ -1824,7 +1941,7 @@ fn countries(s: &State) -> Vec<Item> {
         }
     }
     if rows.is_empty() {
-        let none = format!("No country matches \u{201c}{}\u{201d}", s.country_query);
+        let none = tr_arg("No country matches “{name}”", "{name}", &s.country_query);
         return vec![Item::new("search", &none, Value::None, Act::None)];
     }
     rows.sort_by_key(|&(r, i, _)| (r, i));
@@ -1847,7 +1964,7 @@ fn zones(s: &State, region: Option<&str>) -> Vec<Item> {
                     let here = s.zone.split('/').next() == Some(r);
                     Item {
                         icon: Some(if here { "check" } else { "" }),
-                        label: r.into(),
+                        label: tr(r).into(),
                         value: Value::Chevron,
                         act: Act::Open(PageId::TimeZone(Some(r.into()))),
                         danger: false,
@@ -1862,7 +1979,7 @@ fn zones(s: &State, region: Option<&str>) -> Vec<Item> {
                 let city = z.strip_prefix(r)?.strip_prefix('/')?;
                 Some(Item {
                     icon: Some(if *z == s.zone { "check" } else { "" }),
-                    label: city.replace('_', " "),
+                    label: zone_city(z, city),
                     value: Value::None,
                     act: Act::Run(Command::SetZone(z.clone())),
                     danger: false,
@@ -1882,7 +1999,7 @@ fn country_zones(s: &State) -> Vec<Item> {
         .filter(known)
         .map(|z| Item {
             icon: Some(if *z == s.zone { "check" } else { "" }),
-            label: z.rsplit('/').next().unwrap_or(z).replace('_', " "),
+            label: zone_city(z, z.rsplit('/').next().unwrap_or(z)),
             value: Value::None,
             act: Act::Run(Command::SetZone(z.clone())),
             danger: false,
@@ -1890,7 +2007,7 @@ fn country_zones(s: &State) -> Vec<Item> {
         .collect();
     items.push(Item {
         icon: Some(""),
-        label: "Other\u{2026}".into(),
+        label: tr("Other\u{2026}").into(),
         value: Value::Chevron,
         act: Act::Open(PageId::TimeZone(None)),
         danger: false,
@@ -1922,13 +2039,47 @@ mod tests {
     }
 
     #[test]
+    fn chinese_network_details_translate_status_and_preserve_connection_names() {
+        use gh0st_core::i18n::{Language, set_language};
+
+        let mut s = state();
+        s.ifaces.push(Iface {
+            kind: "ethernet".into(),
+            state: "disconnected".into(),
+            name: "eth1".into(),
+            connection: "Office".into(),
+            ..Iface::default()
+        });
+        set_language(Language::SimplifiedChinese);
+        let lines = net_info(&s);
+        assert!(lines.iter().any(|line| matches!(line, Line::Head(text) if text == "有线网络 eth1")));
+        assert!(lines.iter().any(|line| matches!(line, Line::Readout(_, value) if value == "已断开")));
+        assert!(lines.iter().any(|line| matches!(line, Line::Readout(_, value) if value == "Office")));
+        set_language(Language::English);
+    }
+
+    #[test]
     fn root_links_every_page_and_shows_the_network() {
         let p = build(&PageId::Root, &state());
-        assert_eq!(p.len(), 12);
+        assert_eq!(p.len(), 13);
         assert_eq!(
             p.item(0).unwrap().value,
             Value::TextChevron("HomeNet".into())
         );
+    }
+
+    #[test]
+    fn usb_has_mounting_and_the_ethernet_chips_power() {
+        let mut s = state();
+        s.drive_automount = true;
+        let p = build(&PageId::Usb, &s);
+        assert_eq!(p.len(), 1);
+        let row = p.item(0).unwrap();
+        assert_eq!(row.value, Value::Toggle(true));
+        assert_eq!(row.act, Act::Set(Setting::DriveAutomount));
+        s.usb_power = Some(false);
+        let p = build(&PageId::Usb, &s);
+        assert_eq!(p.item(1).unwrap().act, Act::Set(Setting::UsbPower));
     }
 
     #[test]
@@ -1954,7 +2105,7 @@ mod tests {
         );
         assert_eq!(
             p.item(1).unwrap().value,
-            Value::TextChevron("Made when first on".into())
+            Value::TextChevron(tr("Made when first on").into())
         );
         assert_eq!(p.item(4).unwrap().value, Value::Off("turn it on first"));
         assert_eq!(p.item(3).unwrap().value, Value::Choice("WPA3".into()));
@@ -1973,7 +2124,7 @@ mod tests {
         s.hotspot.busy = Some("Stopping\u{2026}");
         assert_eq!(
             build(&PageId::Hotspot, &s).item(0).unwrap().value,
-            Value::Text("Stopping\u{2026}".into())
+            Value::Text(tr("Stopping\u{2026}").into())
         );
     }
 
@@ -1987,9 +2138,9 @@ mod tests {
         let root = build(&PageId::Root, &s);
         assert_eq!(
             root.item(0).unwrap().value,
-            Value::TextChevron("Hotspot".into())
+            Value::TextChevron(tr("Hotspot").into())
         );
-        assert_eq!(root.item(1).unwrap().value, Value::TextChevron("On".into()));
+        assert_eq!(root.item(1).unwrap().value, Value::TextChevron(tr("On").into()));
     }
 
     #[test]
@@ -2038,7 +2189,7 @@ mod tests {
         let p = build(&PageId::Network, &s);
         let dns = p.item(0).unwrap();
         assert_eq!(dns.act, Act::Set(Setting::Dns));
-        assert_eq!(dns.value, Value::Choice("Automatic".into()));
+        assert_eq!(dns.value, Value::Choice(tr("Automatic").into()));
         assert_eq!(p.item(1).unwrap().act, Act::None, "no servers to type");
         assert_eq!(p.item(2).unwrap().act, Act::Open(PageId::Wifi));
         assert_eq!(
@@ -2052,7 +2203,7 @@ mod tests {
         let mut s = state();
         s.nm.dns = "1.1.1.1,2606:4700:4700::1111".into();
         let p = build(&PageId::Network, &s);
-        assert_eq!(p.item(0).unwrap().value, Value::Choice("Custom".into()));
+        assert_eq!(p.item(0).unwrap().value, Value::Choice(tr("Custom").into()));
         let servers = p.item(1).unwrap();
         assert_eq!(
             servers.value,
@@ -2086,7 +2237,7 @@ mod tests {
         };
         assert_eq!(link(&s), Value::TextChevron(String::new()));
         s.gpu_mem = GpuMem::Set(64);
-        assert_eq!(link(&s), Value::TextChevron("Restart needed".into()));
+        assert_eq!(link(&s), Value::TextChevron(tr("Restart needed").into()));
         let p = build(&PageId::Advanced, &s);
         assert_eq!(p.len(), 6);
         assert_eq!(p.item(5).unwrap().act, Act::Run(Command::Restart));
@@ -2162,7 +2313,7 @@ mod tests {
         );
         assert!(!s.restart_needed(), "no drop-in, nothing pending");
         s.swap_mb = Some(0);
-        assert_eq!(row(&s), Value::TextChevron("Off".into()));
+        assert_eq!(row(&s), Value::TextChevron(tr("Off").into()));
         assert!(s.restart_needed());
         let p = build(&PageId::Swap, &s);
         assert_eq!(p.item(0).unwrap().act, Act::Run(Command::SwapSize));
@@ -2205,8 +2356,8 @@ mod tests {
         let p = build(&PageId::Choose(Choice::Palette), &s);
         assert_eq!(p.len(), 3);
         assert_eq!(p.item(1).unwrap().icon, Some("check"));
-        assert_eq!(p.item(0).unwrap().value, Value::Text("Dark".into()));
-        assert_eq!(p.item(2).unwrap().value, Value::Text("Light".into()));
+        assert_eq!(p.item(0).unwrap().value, Value::Text(tr("Dark").into()));
+        assert_eq!(p.item(2).unwrap().value, Value::Text(tr("Light").into()));
         assert_eq!(
             p.item(1).unwrap().act,
             Act::Run(Command::Choose(Choice::Palette, "Dracula".into()))
@@ -2314,6 +2465,30 @@ mod tests {
         );
     }
     #[test]
+    fn chinese_privacy_and_log_choices_keep_their_actions() {
+        use gh0st_core::i18n::{Language, set_language};
+
+        set_language(Language::SimplifiedChinese);
+        let s = State { recent_count: 3, ..state() };
+        let page = build(&PageId::Privacy, &s);
+        let labels: Vec<&str> = (0..page.len())
+            .map(|i| page.item(i).unwrap().label.as_str())
+            .collect();
+        assert_eq!(labels, [
+            "发送设备名称",
+            "IPv6 隐私地址",
+            "锁屏时保留剪贴板",
+            "记住最近打开的文件",
+            "清除最近文件",
+            "保留日志",
+        ]);
+        assert_eq!(page.item(1).unwrap().act, Act::Set(Setting::Ip6Privacy));
+        let logs = options(&s, Choice::Logs);
+        assert_eq!(logs[1].label, "仅存内存");
+        assert_eq!(logs[1].act, Act::Run(Command::Choose(Choice::Logs, "ram".into())));
+    }
+
+    #[test]
     fn privacy_shows_every_private_default_as_a_switch() {
         let mut s = state();
         s.nm = NmPrivacy {
@@ -2357,21 +2532,25 @@ mod tests {
                 .map(|i| p.item(i).unwrap().label.clone())
                 .collect::<Vec<_>>()
         };
-        let all = labels(&s);
-        assert!(all.ends_with(&["Isolation", "Network", "Camera", "Microphone"].map(String::from)));
+        assert!(labels(&s).ends_with(
+            &["Isolation", "Network", "Camera", "Microphone", "Block root compatibility prompts"]
+                .map(String::from)
+        ));
         s.apps[0].isolation.sandbox = false;
         assert!(labels(&s).ends_with(&["Isolation".to_string()]));
         // With an input method installed, its row shows in a sandbox or not.
         s.apps[0].input_methods = true;
         assert!(labels(&s).ends_with(&["Isolation", "Input methods"].map(String::from)));
         s.apps[0].isolation.sandbox = true;
-        assert!(labels(&s).ends_with(&["Microphone", "Input methods"].map(String::from)));
+        assert!(labels(&s).ends_with(
+            &["Microphone", "Input methods", "Block root compatibility prompts"].map(String::from)
+        ));
         s.apps[0].input_methods = false;
         s.apps[0].isolation.sandbox = false;
         s.apps[0].exempt = Some(Exempt::Root);
         let p = build(&id, &s);
         let last = p.item(p.len() - 1).unwrap();
-        assert_eq!(last.value, Value::Text("Runs as root".into()));
+        assert_eq!(last.value, Value::Text(tr("Runs as root").into()));
         assert_eq!(last.act, Act::None);
         // One that may take a grant shows its switch under it.
         s.apps[0].root = Some(true);
@@ -2397,6 +2576,7 @@ mod tests {
             PageId::Sound,
             PageId::Appearance,
             PageId::Advanced,
+            PageId::Usb,
         ];
         let mut seen: Vec<(Act, &PageId)> = Vec::new();
         for id in &pages {
@@ -2430,7 +2610,8 @@ mod tests {
         assert_eq!(p.item(0).unwrap().label, "3 updates ready");
         assert_eq!(p.item(0).unwrap().act, Act::Run(Command::OpenUpdates));
         assert_eq!(p.item(1).unwrap().act, Act::Set(Setting::UpdateDaily));
-        assert_eq!(p.item(2).unwrap().value, Value::Choice("Stable".into()));
+        assert_eq!(p.item(2).unwrap().value, Value::Text("Debian only".into()));
+        assert_eq!(p.item(2).unwrap().act, Act::None);
         assert_eq!(
             p.len(),
             4,

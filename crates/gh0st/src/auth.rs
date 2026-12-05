@@ -147,13 +147,22 @@ fn save(f: &mut File, st: &State) -> std::io::Result<()> {
 
 /// Decides whether the caller may run a gated verb.
 pub fn check() -> Auth {
-    check_given(None)
+    check_inner(None, false)
 }
 
 /// As `check`, with the password line already read (`files-worker` always
 /// reads one, so nothing it didn't want reaches the worker). Under grace it
 /// is wiped unused.
 pub fn check_given(given: Option<Vec<u8>>) -> Auth {
+    check_inner(given, false)
+}
+
+/// Always check the supplied password, even inside the grace period.
+pub fn check_fresh() -> Auth {
+    check_inner(None, true)
+}
+
+fn check_inner(given: Option<Vec<u8>>, fresh: bool) -> Auth {
     // SAFETY: plain syscalls with no arguments.
     let (uid, euid, ppid) = unsafe { (libc::getuid(), libc::geteuid(), libc::getppid()) };
     if euid != 0 {
@@ -171,13 +180,19 @@ pub fn check_given(given: Option<Vec<u8>>) -> Auth {
     let Some(user) = user_name(caller) else {
         return Auth::Failed(format!("no user {caller}"));
     };
-    match check_as(caller, &user, ppid, given) {
+    match check_as(caller, &user, ppid, given, fresh) {
         Ok(a) => a,
         Err(e) => Auth::Failed(format!("{DIR}: {e}")),
     }
 }
 
-fn check_as(uid: u32, user: &str, ppid: i32, given: Option<Vec<u8>>) -> std::io::Result<Auth> {
+fn check_as(
+    uid: u32,
+    user: &str,
+    ppid: i32,
+    given: Option<Vec<u8>>,
+    fresh: bool,
+) -> std::io::Result<Auth> {
     let mut given = given;
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -204,9 +219,10 @@ fn check_as(uid: u32, user: &str, ppid: i32, given: Option<Vec<u8>>) -> std::io:
         .and_then(|s| stat_starttime(&s))
         .unwrap_or(0);
     let now = boottime();
-    if st
-        .grace
-        .is_some_and(|g| ppid > 1 && grace_valid(&g, uid, ppid, start, now))
+    if !fresh
+        && st
+            .grace
+            .is_some_and(|g| ppid > 1 && grace_valid(&g, uid, ppid, start, now))
     {
         if let Some(g) = &mut given {
             wipe(g);
@@ -234,12 +250,14 @@ fn check_as(uid: u32, user: &str, ppid: i32, given: Option<Vec<u8>>) -> std::io:
     st.fails = 0;
     // SAFETY: plain syscall. A changed parent means the caller died.
     let same = unsafe { libc::getppid() } == ppid;
-    st.grace = (ppid > 1 && same && start > 0).then_some(Grace {
-        uid,
-        ppid,
-        start,
-        at: now,
-    });
+    if !fresh {
+        st.grace = (ppid > 1 && same && start > 0).then_some(Grace {
+            uid,
+            ppid,
+            start,
+            at: now,
+        });
+    }
     save(&mut f, &st)?;
     Ok(Auth::Ok)
 }

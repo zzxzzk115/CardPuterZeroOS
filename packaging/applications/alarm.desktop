@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Alarm
+Name[zh_CN]=闹钟
+Comment=Set several alarms with independent repeat schedules
+Comment[zh_CN]=设置多个闹钟，分别选择重复日期
+Exec=/usr/bin/gh0st-alarm
+Icon=gh0st:bell
+Terminal=false
+X-Gh0st-Bars=both
+X-Gh0st-Sandbox=false

@@ -74,7 +74,19 @@ pub struct Task {
     /// Started in its sandbox, at this time: one that fails at once may
     /// need more than the sandbox gives.
     pub sandboxed: bool,
+    /// This launch was explicitly restarted in compatibility mode.
+    pub root_compat: bool,
+    /// The original files, if this app was opened by a file association.
+    pub opened: Vec<std::path::PathBuf>,
     pub started: u64,
+    /// Esc held closes it: false for our own app with
+    /// `X-Gh0st-Closable=false`, the Desktop.
+    pub closable: bool,
+    /// One of ours: its `inuse` holds the lock off.
+    pub ours: bool,
+    /// It said `inuse 1`: the user is at it away from the panel, the
+    /// Desktop's TV.
+    pub in_use: bool,
 }
 
 impl Task {
@@ -289,7 +301,12 @@ mod tests {
             keeps_on: false,
             sound_parked: false,
             sandboxed: false,
+            root_compat: false,
+            opened: Vec::new(),
             started: 0,
+            closable: true,
+            ours: false,
+            in_use: false,
         }
     }
 

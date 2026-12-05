@@ -27,8 +27,12 @@ esac
 exit 0
 "#;
 
-/// The welcome's Skip, then each settings step; waits let the fakes finish.
+/// Select Simplified Chinese, skip the tour, then walk each settings step.
+/// Waits let the fakes finish.
 const KEYS: &str = "\
+wait 400
+x
+enter
 wait 400
 6
 wait 400
@@ -57,11 +61,13 @@ enter
 wait 2500
 ";
 
-/// The welcome's Enter, then every lesson passed by its keys:
+/// Select English, take the tour, then pass every lesson by its keys:
 /// the oath, the oath in caps, the sobriety walk, Tab past the email, the
 /// Don't chip, the hat and the paranoia, the menu's Next lesson, the held
 /// Boom chip, and Enter to wear the reward.
 const TOUR: &str = "\
+wait 300
+enter
 wait 300
 enter
 wait 300
@@ -164,16 +170,36 @@ fn state(d: &Path) -> String {
 }
 
 #[test]
+fn resumed_training_intro_can_return_to_the_welcome_language_picker() {
+    let d = scratch("resume-language");
+    run(&d, "wait 400\nenter\nwait 400\n");
+    let s = state(&d);
+    assert!(s.contains("step=2\n") && s.contains("language=en\n"), "{s}");
+
+    run(&d, "wait 400\nesc\nwait 400\n");
+    let s = state(&d);
+    assert!(s.contains("step=0\n") && s.contains("language=en\n"), "{s}");
+
+    run(&d, "wait 400\nx\nenter\nwait 400\n");
+    let s = state(&d);
+    assert!(s.contains("step=2\n") && s.contains("language=zh-CN\n"), "{s}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn the_tour_passes_each_lesson_by_its_keys() {
     if !have_tz() {
         return;
     }
     let d = scratch("tour");
     run(&d, TOUR);
-    // The notice's place, the welcome, eight lessons and the reward: step
-    // 11 is Country.
+    // Welcome, the optional notice, the training intro, eight lessons and the
+    // reward precede Country at step 12.
     let s = state(&d);
-    assert!(s.contains("step=11\n") && s.contains("tour=1"), "{s}");
+    assert!(
+        s.contains("step=12\n") && s.contains("language=en\n") && s.contains("tour=1"),
+        "{s}"
+    );
     // The reward: Phantom earned and worn.
     let config = d.join("home/.config/cardputerzero/config.json");
     let config = std::fs::read_to_string(config).unwrap();
@@ -210,6 +236,9 @@ fn setup_walks_every_step_and_hands_over() {
             .any(|l| l.starts_with("argv:") && l.contains("hunter22"))
     );
     let s = state(&d);
-    assert!(s.contains("name=alex") && !s.contains("hunter22"), "{s}");
+    assert!(
+        s.contains("name=alex") && s.contains("language=zh-CN\n") && !s.contains("hunter22"),
+        "{s}"
+    );
     let _ = std::fs::remove_dir_all(&d);
 }

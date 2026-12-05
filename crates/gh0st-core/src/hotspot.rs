@@ -290,6 +290,15 @@ pub fn stations(dump: &str) -> usize {
 /// What a phone camera reads to join: the common `WIFI:` form. WPA3-only
 /// says SAE, so Android saves it as WPA3.
 pub fn wifi_qr(name: &str, psk: &str, security: Security) -> String {
+    let kind = match security {
+        Security::Wpa3 => "SAE",
+        Security::Mixed => "WPA",
+    };
+    wifi_qr_with_options(name, psk, kind, None)
+}
+
+/// Encode a Wi-Fi QR. Hidden is omitted when the profile does not need it.
+pub fn wifi_qr_with_options(name: &str, psk: &str, kind: &str, hidden: Option<bool>) -> String {
     let esc = |s: &str| {
         let mut out = String::with_capacity(s.len());
         for c in s.chars() {
@@ -300,11 +309,8 @@ pub fn wifi_qr(name: &str, psk: &str, security: Security) -> String {
         }
         out
     };
-    let kind = match security {
-        Security::Wpa3 => "SAE",
-        Security::Mixed => "WPA",
-    };
-    format!("WIFI:T:{kind};S:{};P:{};;", esc(name), esc(psk))
+    let hidden = hidden.map_or_else(String::new, |v| format!("H:{v};"));
+    format!("WIFI:T:{kind};S:{};P:{};{hidden};", esc(name), esc(psk))
 }
 
 #[cfg(test)]
@@ -418,6 +424,18 @@ mod tests {
         assert!(
             !format!("{p:?}").contains(&p.psk),
             "Debug hides the password"
+        );
+    }
+
+    #[test]
+    fn wifi_qr_hidden_flag_is_optional() {
+        assert_eq!(
+            wifi_qr_with_options("a;b", "p:w", "WPA", Some(true)),
+            r"WIFI:T:WPA;S:a\;b;P:p\:w;H:true;;"
+        );
+        assert_eq!(
+            wifi_qr_with_options("open", "", "nopass", None),
+            "WIFI:T:nopass;S:open;P:;;"
         );
     }
 

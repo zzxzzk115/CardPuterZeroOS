@@ -41,6 +41,7 @@ env:
 
 jobs:
   publish:
+    if: github.repository == 'therezor/CardPuterZeroOS'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:

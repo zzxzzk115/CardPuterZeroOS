@@ -21,12 +21,39 @@ pub const HELPER: &str = "/usr/libexec/gh0st-askpass";
 pub const SHIM_DIR: &str = "/usr/lib/gh0st/sudo";
 /// The shell's socket, in `XDG_RUNTIME_DIR`.
 pub const SOCKET: &str = "gh0st-askpass";
+/// Separate, password-free discovery channel for sandboxed sudo calls.
+pub const REQUEST_SOCKET: &str = "gh0st-root-request";
+pub const REQUEST_HELPER: &str = "/usr/libexec/gh0st-root-request";
+pub const REQUEST: &[u8] = b"root-request";
+pub const COMPAT_ENV: &str = "GH0ST_ROOT_COMPAT";
 /// A packet never needs more: a prompt, or a password of the lock
 /// screen's 512 bytes.
 pub const MAX_MSG: usize = 1024;
 
 pub fn socket_path(runtime: &Path) -> PathBuf {
     runtime.join(SOCKET)
+}
+
+pub fn request_path(runtime: &Path) -> PathBuf {
+    runtime.join(REQUEST_SOCKET)
+}
+
+/// Recognize explicit interactive command invocations. Preserve the
+/// non-interactive modes and do not ask for administrative/listing flags.
+pub fn interactive_command(args: &[String]) -> bool {
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--" => return args.next().is_some_and(|command| !command.is_empty()),
+            "-A" | "-E" | "-H" | "-k" | "--askpass" | "--preserve-env" | "--set-home"
+            | "--reset-timestamp" => {}
+            "-u" | "--user" if args.next().is_some_and(|user| user == "root") => {}
+            "--user=root" => {}
+            word if !word.starts_with('-') && !word.is_empty() && !word.contains('=') => return true,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// `ask<TAB>prompt`, the prompt cleaned of tabs and newlines.
@@ -191,6 +218,22 @@ pub fn recv(fd: &OwnedFd, buf: &mut [u8]) -> io::Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detection_is_reserved_for_interactive_commands() {
+        let detect = |args: &[&str]| {
+            interactive_command(&args.iter().map(|&arg| arg.to_string()).collect::<Vec<_>>())
+        };
+        assert!(detect(&["/usr/bin/true"]));
+        assert!(detect(&["-A", "-u", "root", "--", "/usr/bin/true"]));
+        assert!(detect(&["--user=root", "/usr/bin/true", "-n"]));
+        assert!(!detect(&[]));
+        for option in ["-n", "--non-interactive", "-S", "-l", "-v", "-h", "-An"] {
+            assert!(!detect(&[option, "/usr/bin/true"]), "{option}");
+        }
+        assert!(!detect(&["-u", "nobody", "/usr/bin/true"]));
+        assert!(!detect(&["-k"]));
+    }
 
     #[test]
     fn the_parent_comes_after_the_last_bracket() {

@@ -203,6 +203,17 @@ Help, the menu, a dialog and the busy card take the keys while they show,
 releases too. A page that passes held keys on, to a program or a host,
 lets go of them in `covered`, as it does in `front(false)`.
 
+### Handheld pointer
+
+On shell link version 4 the SDK draws the mouse cursor in the foreground
+app, scrolls ordinary pages with the wheel, opens the app menu with the
+right button and uses the middle or back button to go back. A page can
+implement `Page::click` to handle primary clicks in its body. The method
+receives the press and release positions in screen coordinates. Use
+`List::clicked` or `Grid::clicked` to select the visible item in both
+positions, then reuse the same activation as Enter. The SDK consumes
+clicks on ordinary action chips, and gives modal screens exclusive input.
+
 ## Commands
 
 A page lists what the user can do once, in `commands`. The SDK builds four
@@ -837,7 +848,10 @@ again; Esc hides the card. Quicker work never shows it.
 
 `cx.after(ms)` fires `timer` once. `cx.every(ms)` fires it until
 `cx.cancel(timer)`. Each firing wakes the CPU, so keep timers for things on
-screen. Closing a page stops its timers and kills its jobs.
+screen. Closing a page stops its timers and kills its jobs. A page that
+shows the time arms `cx.after(cx.to_next_minute())`, and again from its
+timer: the wall clock's next minute on a device, the test driver's own
+minutes in tests.
 
 ### Your own fds and children
 
@@ -1027,6 +1041,23 @@ the user watches without typing, a player or a clock, calls
 `cx.keep_awake(true)` and the screen stays on while it is in front.
 `cx.keep_awake(false)` lets it go dark again. Ask only while it matters:
 the screen is the biggest drain after Wi-Fi.
+
+### The lock
+
+When the device locks, every page hears `Page::locked(true, cx)`, in front
+or behind, and `locked(false, cx)` when it unlocks. An app that shows
+something past the panel hides it there: the Desktop locks its TV. A
+background app keeps running while the device is locked, so this is where
+it stops showing or taking input. `Driver::locked(on)` sends it in a test.
+
+An app the user works at away from the panel, as the Desktop's TV is,
+calls `cx.in_use(true)` while that goes on: the device doesn't lock, though
+the panel may go dark. `cx.in_use(false)` when the use stops starts the
+Lock after count again. The shell honours it for our own apps only.
+
+`cx.lock_device()` locks the device, as a long Tab does; while the panel
+is dark it locks without lighting it. Our own apps only: the Desktop's
+Lock on the TV. `Driver::lock_asks()` counts the asks in a test.
 
 ### Sounds
 

@@ -190,8 +190,9 @@ kernel pointers are root-only, and core dumps go nowhere. The hostname is
   The boot partition then keeps only what `boot-files.list` names: the
   CM0's firmware, kernel and dtb, and all overlays. Our four overlays are
   copied in by `gh0st-panel-modules`.
-- Stock Raspberry Pi firmware, not M5's custom `start.elf` with its LCD
-  splash. `fb_load` draws the logo once the kernel is up.
+- The image uses Raspberry Pi firmware. After the kernel exposes the LCD,
+  `fb_load.service` runs `gh0st splash` and hands the panel to setup or the
+  shell after the short animation.
 - `config.txt` is the stock one minus the Pi 4/5 sections, `auto_initramfs`
   and the splash. `gpu_mem=64` stays first, where Settings edits it.
 - Under KMS the GPU and the camera draw from the 64 MB CMA pool

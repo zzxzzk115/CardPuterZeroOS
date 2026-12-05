@@ -3,6 +3,7 @@
 //! Every key outside typing is a command, so the app menu, Help
 //! and the hint bar come from one list.
 
+use gh0st_core::i18n::{tr, tr_arg, tr_args};
 use crate::keys;
 use crate::panel::Panel;
 use crate::prefs::{self, Prefs, key};
@@ -542,7 +543,7 @@ impl Term {
         let bell = events & event::BELL != 0 && (i != self.cur || !cx.in_front());
         // The text comes from whatever runs in the tab, perhaps a remote
         // host: say where it is from, and not more than one a while.
-        let text = notice.or_else(|| bell.then(|| format!("bell in tab {}", i + 1)));
+        let text = notice.or_else(|| bell.then(|| tr_arg("bell in tab {tab}", "{tab}", i + 1)));
         if let Some(text) = text {
             let now = std::time::Instant::now();
             if self
@@ -550,7 +551,7 @@ impl Term {
                 .is_none_or(|t| now.duration_since(t).as_millis() >= NOTICE_GAP_MS)
             {
                 self.noticed = Some(now);
-                cx.notify(&format!("Terminal: {text}"));
+                cx.notify(&tr_arg("Terminal: {text}", "{text}", &text));
             }
         }
         // Synchronized output: draw when it ends, or after SYNC_MS.
@@ -621,7 +622,7 @@ impl Term {
             .tab()
             .map(|t| t.vt.t.title.as_str())
             .filter(|s| !s.is_empty())
-            .unwrap_or("Terminal");
+            .unwrap_or_else(|| gh0st_app::i18n::tr("Terminal"));
         self.title = if self.tabs.len() > 1 {
             format!("{}/{} {name}", self.cur + 1, self.tabs.len())
         } else {
@@ -639,7 +640,10 @@ impl Term {
         cx.settings().set_int(key::ZOOM, zoom as i64);
         let look = self.look();
         let (c, r) = self.grid_size();
-        cx.toast(&format!("Text {}x{}, grid {c}x{r}", look.cw, look.ch));
+        cx.toast(&tr_args(
+            "Text {cell}, grid {grid}",
+            &[("{cell}", &format!("{}x{}", look.cw, look.ch)), ("{grid}", &format!("{c}x{r}"))],
+        ));
     }
 
     /// Magnify or fit.
@@ -651,7 +655,10 @@ impl Term {
         self.relayout(cx);
         cx.settings().set_str(key::MODE, self.layout.key());
         let (c, r) = self.grid_size();
-        cx.toast(&format!("{}, grid {c}x{r}", self.layout.name()));
+        cx.toast(&tr_args(
+            "{layout}, grid {grid}",
+            &[("{layout}", tr(self.layout.name())), ("{grid}", &format!("{c}x{r}"))],
+        ));
     }
 
     /// Writes bytes to the program in front, back at the cursor.
@@ -713,7 +720,7 @@ impl Term {
             }
             cmd::NEW_TAB => match self.open_tab(cx) {
                 Ok(()) => self.mode = Mode::Typing,
-                Err(e) => cx.toast(&format!("No new tab: {e}")),
+                Err(e) => cx.toast(&tr_arg("No new tab: {e}", "{e}", &e)),
             },
             cmd::CLOSE_TAB => {
                 let i = self.cur;
@@ -922,7 +929,7 @@ impl Term {
                     v.pan(want - v.pan_x as isize, cols, vis.0);
                 }
             }
-            None => cx.toast(&format!("No more \"{}\"", self.query)),
+            None => cx.toast(&tr_arg("No more \"{query}\"", "{query}", &self.query)),
         }
         cx.redraw();
     }
@@ -1065,12 +1072,14 @@ impl Term {
         if !copied {
             cx.toast("Couldn't copy that");
         } else {
-            let (n, what) = match lines {
-                true => (text.lines().count().max(1), "line"),
-                false => (text.chars().count(), "character"),
+            let (count, label) = if lines {
+                let count = text.lines().count().max(1);
+                (count, if count == 1 { "Copied {count} line" } else { "Copied {count} lines" })
+            } else {
+                let count = text.chars().count();
+                (count, if count == 1 { "Copied {count} character" } else { "Copied {count} characters" })
             };
-            let s = if n == 1 { "" } else { "s" };
-            cx.toast(&format!("Copied {n} {what}{s}"));
+            cx.toast(&tr_arg(label, "{count}", count));
         }
         cx.redraw();
     }
@@ -1095,7 +1104,7 @@ impl Term {
         keys::paste(&text, &tab.vt.t.modes, &mut out);
         self.send(&out, cx);
         if end < bytes.len() {
-            cx.toast(&format!("Pasted the first {} KB", PASTE_MAX >> 10));
+            cx.toast(&tr_arg("Pasted the first {n} KB", "{n}", PASTE_MAX >> 10));
         }
     }
 
@@ -1595,7 +1604,7 @@ impl Page for Term {
         c.add(on(Command::choice(cmd::SIZE, "Text size", size)
             .keys("r t")
             .repeats()));
-        let grid = format!("{} {gc}x{gr}", self.layout.name());
+        let grid = format!("{} {gc}x{gr}", tr(self.layout.name()));
         c.add(on(Command::choice(cmd::LAYOUT, "Grid", grid).keys("m")));
         c.add(on(Command::action(cmd::FIND, "Find").keys("n")));
         c.add(on(Command::action(cmd::COPY, "Select mode")
@@ -1606,7 +1615,7 @@ impl Page for Term {
         c.group("Tabs");
         c.add(on(Command::action(cmd::NEW_TAB, "New tab").keys("o")));
         if self.tabs.len() > 1 {
-            let at = format!("{} of {}", self.cur + 1, self.tabs.len());
+            let at = gh0st_core::i18n::of_total(self.cur + 1, self.tabs.len());
             c.add(on(Command::choice(cmd::TAB, "Tab", at).keys("Tab 1-9")));
         }
         c.add(on(Command::action(cmd::CLOSE_TAB, "Close tab")
@@ -1621,11 +1630,11 @@ impl Page for Term {
         // Scroll mode's moves have keys but no menu rows.
         let up_down = |id, label| on(moves(Command::choice(id, label, "")));
         c.add(
-            up_down(cmd::SCROLL, "Scroll up, down")
+            up_down(cmd::SCROLL, tr("Scroll up, down"))
                 .keys("f x")
                 .hint("scroll"),
         );
-        c.add(up_down(cmd::PAN, "Pan left, right").keys("z c").hint("pan"));
+        c.add(up_down(cmd::PAN, tr("Pan left, right")).keys("z c").hint("pan"));
         c.add(up_down(cmd::PAGE, "Page up, down").keys("PgUp PgDn"));
         c.add(up_down(cmd::PROMPT, "Previous, next prompt").keys("u i"));
         c.add(on(Command::choice(cmd::ENDS, "Oldest line, live", "")
@@ -1863,7 +1872,7 @@ impl Page for Term {
             if let Mode::Find(q) = &self.mode {
                 let r = Rect::new(0, th.m.height - 2 * th.m.hint_h, th.m.width, th.m.hint_h);
                 c.fill(r, th.c.surface);
-                let text = format!("Find: {q}_");
+                let text = tr_arg("Find: {query}", "{query}", format_args!("{q}_"));
                 let line = Rect::new(r.x + th.m.pad, r.y, r.w - th.m.pad, r.h);
                 widgets::text_in(c, th.f.small, line, &text, th.c.fg);
             }

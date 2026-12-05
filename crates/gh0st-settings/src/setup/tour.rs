@@ -1,8 +1,9 @@
-//! The notice, the welcome and the training: the keyboard, then the design
+//! The notice and the training: the keyboard, then the design
 //! system, tried on the real chips, rows, menu and help, with a joke a
 //! lesson. Each passes on the keys it asks for. The last screen hands out
 //! the reward, the Phantom palette.
 
+use gh0st_core::i18n::tr;
 use super::Shared;
 use gh0st_app::gfx::font::Font;
 use gh0st_app::gfx::widgets::{self, Hint, Message, Row, Trailing};
@@ -47,7 +48,7 @@ pub struct Notice;
 
 impl Page for Notice {
     fn title(&self) -> &str {
-        "Before you start"
+        tr("Before you start")
     }
 
     fn icon(&self) -> &str {
@@ -64,11 +65,6 @@ impl Page for Notice {
         }
     }
 
-    /// There is nothing before it.
-    fn back(&mut self, _: &mut Cx) -> bool {
-        false
-    }
-
     fn draw(&self, ui: &mut Ui) {
         message(
             ui,
@@ -81,19 +77,19 @@ impl Page for Notice {
     }
 }
 
-pub struct Welcome {
+pub struct TrainingIntro {
     a: Shared,
 }
 
-impl Welcome {
-    pub fn new(a: Shared) -> Welcome {
-        Welcome { a }
+impl TrainingIntro {
+    pub fn new(a: Shared) -> Self {
+        Self { a }
     }
 }
 
-impl Page for Welcome {
+impl Page for TrainingIntro {
     fn title(&self) -> &str {
-        "Welcome"
+        tr("Training")
     }
 
     fn context(&self) -> Option<&str> {
@@ -114,19 +110,14 @@ impl Page for Welcome {
         cx.done();
     }
 
-    /// Back to the notice, if there is one.
-    fn back(&mut self, _: &mut Cx) -> bool {
-        PRERELEASE
-    }
-
     fn draw(&self, ui: &mut Ui) {
         message(
             ui,
             widgets::LOGO,
             Tone::Info,
-            "Welcome to Gh0st OS",
+            gh0st_core::OS_NAME,
             "We know nothing about you.\nLet's keep it that way.",
-            &[("Enter", "take the training")],
+            &[("Esc", "Language"), ("Enter", "take the training")],
         );
     }
 }
@@ -256,7 +247,7 @@ impl Lesson {
 
 impl Page for Lesson {
     fn title(&self) -> &str {
-        TITLES[self.n]
+        tr(TITLES[self.n])
     }
 
     fn icon(&self) -> &str {
@@ -416,28 +407,10 @@ fn message(ui: &mut Ui, icon: &str, tone: Tone, text: &str, note: &str, keys: &[
 #[allow(clippy::too_many_arguments)]
 fn para(c: &mut Canvas, t: &Theme, x: i32, y: i32, w: i32, s: &str, f: Font, lh: i32) -> i32 {
     let mut y = y;
-    let mut line = String::new();
-    let flush = |c: &mut Canvas, line: &mut String, y: &mut i32| {
-        let lr = Rect::new(x + 3, *y, w - 6, lh);
-        widgets::text_in(c, f, lr, line, widgets::soft(t));
-        *y += lh;
-        line.clear();
-    };
-    for word in s.split(' ') {
-        let next = if line.is_empty() {
-            word.to_string()
-        } else {
-            format!("{line} {word}")
-        };
-        if f.measure(&next) > w - 6 && !line.is_empty() {
-            flush(c, &mut line, &mut y);
-            line.push_str(word);
-        } else {
-            line = next;
-        }
-    }
-    if !line.is_empty() {
-        flush(c, &mut line, &mut y);
+    for line in f.wrap(tr(s), w - 6) {
+        let lr = Rect::new(x + 3, y, w - 6, lh);
+        widgets::text_in(c, f, lr, &line, widgets::soft(t));
+        y += lh;
     }
     y
 }
@@ -499,10 +472,10 @@ fn bars(c: &mut Canvas, t: &Theme, r: Rect) {
     let ink = t.c.accent;
     c.fill(Rect::new(r.x + 10, t.m.bar_h, 1, 7), ink);
     let lr = Rect::new(r.x + 3, r.y + 6, 120, 14);
-    widgets::text_in(c, t.f.small, lr, "where you are", ink);
+    widgets::text_in(c, t.f.small, lr, tr("where you are"), ink);
     c.fill(Rect::new(r.right() - 30, t.m.bar_h, 1, 7), ink);
     let rr = Rect::new(r.right() - 160, r.y + 6, 157, 14);
-    widgets::text_right(c, t.f.small, rr.right(), rr, "clock, battery, network", ink);
+    widgets::text_right(c, t.f.small, rr.right(), rr, tr("clock, battery, network"), ink);
     para(c, t, r.x, r.y + 28, r.w, DONT, t.f.body, 18);
 }
 
@@ -514,19 +487,19 @@ fn rows(c: &mut Canvas, t: &Theme, r: Rect, sel: usize, hat: bool, paranoia: usi
         Row {
             icon: Some("shield"),
             tint: a,
-            label: "Tinfoil hat",
+            label: tr("Tinfoil hat"),
             trailing: Trailing::Toggle(hat),
         },
         Row {
             icon: Some("eye"),
             tint: a,
-            label: "Paranoia",
-            trailing: Trailing::Choice(PARANOIA[paranoia]),
+            label: tr("Paranoia"),
+            trailing: Trailing::Choice(tr(PARANOIA[paranoia])),
         },
         Row {
             icon: Some("lock"),
             tint: a,
-            label: "Secrets",
+            label: tr("Secrets"),
             trailing: Trailing::Chevron,
         },
     ];

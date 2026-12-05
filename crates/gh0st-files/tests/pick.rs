@@ -36,6 +36,10 @@ fn home(name: &str) -> Home {
 }
 
 fn chooser(h: &Home, spec: Spec) -> (Driver, Answer) {
+    chooser_with(h, spec, gh0st_files::drives::Drives::none())
+}
+
+fn chooser_with(h: &Home, spec: Spec, drives: gh0st_files::drives::Drives) -> (Driver, Answer) {
     let answer: Answer = Rc::new(RefCell::new(None));
     let a = answer.clone();
     let page = Files::with(Options {
@@ -43,6 +47,7 @@ fn chooser(h: &Home, spec: Spec) -> (Driver, Answer) {
         data: Some(h.0.join(".data")),
         engine: Box::new(Fake::new()),
         keyring: Keyring::over(None),
+        drives,
         pick: Some(Picker {
             spec,
             done: Box::new(move |p, _| *a.borrow_mut() = Some(p)),
@@ -78,6 +83,30 @@ fn open_picks_the_file_under_the_cursor_and_hides_other_types() {
     keys(&mut d, "x\nenter\nx\nenter");
     assert_eq!(*answer.borrow(), Some(Some(vec![h.0.join("Music/b.flac")])));
     assert!(d.quit());
+}
+
+#[test]
+fn a_drive_shows_beside_the_card_and_picks_from_it() {
+    use gh0st_files::drives::{DriveRow, Drives};
+    let h = home("drive");
+    let point = h.0.join("media/KINGSTON");
+    std::fs::create_dir_all(&point).unwrap();
+    std::fs::write(point.join("song.flac"), b"x").unwrap();
+    let rows = vec![DriveRow {
+        name: "KINGSTON".into(),
+        point: point.clone(),
+        disk: "sda".into(),
+        read_only: false,
+        free: None,
+    }];
+    let mut fds = [0; 2];
+    // SAFETY: pipe(2) fills a two-int array.
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    let drives = Drives::fake(Rc::new(RefCell::new(rows)), fds[0], Vec::new());
+    let (mut d, answer) = chooser_with(&h, Spec::new(Mode::Open, "Media"), drives);
+    // Up to Places: Home, Card, KINGSTON.
+    keys(&mut d, "esc\nx\nx\nenter\nenter");
+    assert_eq!(*answer.borrow(), Some(Some(vec![point.join("song.flac")])));
 }
 
 #[test]

@@ -4,10 +4,12 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 pub mod askpass;
+pub mod drives;
 pub mod hold;
 pub mod home;
 pub mod lock;
 pub mod motion;
+mod mouse;
 pub mod notices;
 pub mod overlay;
 pub mod power;
@@ -15,5 +17,6 @@ pub mod prompt;
 pub mod run;
 pub mod services;
 pub mod sound;
+pub mod splash;
 pub mod switcher;
 pub mod tasks;

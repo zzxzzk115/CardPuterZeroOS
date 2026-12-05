@@ -15,6 +15,7 @@
 //! an ease-out, and the shell draws frames only while one runs.
 
 use crate::motion::{self, lerp, lerp_rect};
+use gh0st_core::i18n::{tr, tr_arg};
 use gh0st_core::search::score;
 use gh0st_ui::Canvas;
 use gh0st_ui::geom::Rect;
@@ -38,6 +39,17 @@ pub struct MenuRow<'a> {
     pub keys: &'a str,
     /// Can't be used now: Pin with no app selected.
     pub dim: bool,
+}
+
+pub(crate) fn pin_label(name: &str, pinned: bool) -> String {
+    if name.is_empty() {
+        return tr("Pin").to_owned();
+    }
+    tr_arg(
+        if pinned { "Unpin {name}" } else { "Pin {name}" },
+        "{name}",
+        name,
+    )
 }
 
 /// Home's menu over the grid: its rows with their keys, and the menu chip lit.
@@ -435,6 +447,32 @@ impl Home {
         self.keep_visible();
     }
 
+    /// The visible app at a pointer position. A moving page is ignored until
+    /// its drawn positions agree with the stored layout again.
+    pub fn hit(&self, x: i32, y: i32) -> Option<usize> {
+        if self.anim.is_some() {
+            return None;
+        }
+        match self.layout {
+            Layout::Row => (-1..=1).find_map(|slot| {
+                if self.geo.card(slot).contains(x, y) {
+                    self.row_item(slot)
+                } else {
+                    None
+                }
+            }),
+            Layout::Grid | Layout::List => (0..self.per_screen())
+                .take(self.shown.len().saturating_sub(self.top))
+                .find_map(|slot| {
+                    let rect = match self.layout {
+                        Layout::Grid => self.geo.tile(slot),
+                        _ => self.geo.row(slot as i32),
+                    };
+                    rect.contains(x, y).then_some(self.top + slot)
+                }),
+        }
+    }
+
     /// The `n`th item on screen (0-based), for the digit keys.
     pub fn select_on_screen(&mut self, n: usize) -> bool {
         if self.layout == Layout::Row {
@@ -730,7 +768,7 @@ impl Home {
             None => widgets::status_bar(c, t, status),
         }
         if self.shown.is_empty() {
-            let msg = format!("No app matches \u{201c}{}\u{201d}", self.query);
+            let msg = tr_arg("No app matches “{query}”", "{query}", &self.query);
             widgets::text_centre(c, t.f.body, widgets::content(t), &msg, t.c.muted);
         } else {
             let old = c.set_clip(widgets::body(t));
@@ -948,7 +986,7 @@ fn with_folders(apps: Vec<Entry>, art: (i32, i32)) -> Vec<Entry> {
         tiles.push(Entry {
             id: e.folder.clone(),
             name: e.folder.clone(),
-            note: format!("{} apps", inside.len()),
+            note: tr_arg("{count} apps", "{count}", inside.len()),
             icon: folder_icon(&inside, art),
             count: folder_count(&apps, &e.folder),
             folder: String::new(),
@@ -1096,6 +1134,18 @@ pub fn visual<'a>(t: &Theme, icon: &'a Icon, name: &str, size: Size) -> Visual<'
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pin_actions_translate_the_template_and_keep_the_app_name() {
+        use gh0st_core::i18n::{Language, set_language};
+
+        set_language(Language::SimplifiedChinese);
+        assert_eq!(pin_label("Recorder", false), "置顶 Recorder");
+        assert_eq!(pin_label("Recorder", true), "取消置顶 Recorder");
+        assert_eq!(pin_label("", false), "置顶");
+        set_language(Language::English);
+        assert_eq!(pin_label("Recorder", false), "Pin Recorder");
+    }
 
     fn home(names: &[&str], layout: Layout) -> Home {
         let entries = names

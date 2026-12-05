@@ -4,7 +4,7 @@
 //! cgroup of an app. Which apps may ask is the shell's call, by stem.
 
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use gh0st_core::askpass;
 
@@ -14,7 +14,9 @@ const MAX_CONNS: usize = 4;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
     /// App `stem`'s sudo wants the password: ask the user, then `answer`.
-    Ask { id: u64, stem: String },
+    Ask { id: u64, stem: String, pid: u32, command: Option<String> },
+    /// A sandboxed app tried an interactive sudo command.
+    Discover { id: u64, stem: String, pid: u32 },
     /// Its sudo went away: drop the question.
     Gone(u64),
 }
@@ -42,6 +44,7 @@ pub struct Server {
     conns: Vec<Conn>,
     next: u64,
     uid: u32,
+    discovery: bool,
     /// A sim's stand-in: every helper of the user asks for this app. A sim
     /// has no sudo and no cgroups to check.
     sim_app: Option<String>,
@@ -49,13 +52,22 @@ pub struct Server {
 
 impl Server {
     pub fn open(runtime: &Path, sim_app: Option<String>) -> std::io::Result<Server> {
+        Self::bind(askpass::socket_path(runtime), sim_app, false)
+    }
+
+    pub fn discover(runtime: &Path, sim_app: Option<String>) -> std::io::Result<Server> {
+        Self::bind(askpass::request_path(runtime), sim_app, true)
+    }
+
+    fn bind(path: PathBuf, sim_app: Option<String>, discovery: bool) -> std::io::Result<Server> {
         Ok(Server {
-            listener: askpass::listen(&askpass::socket_path(runtime))?,
+            listener: askpass::listen(&path)?,
             conns: Vec::new(),
             next: 1,
             // SAFETY: getuid has no failure mode.
             uid: unsafe { libc::getuid() },
             sim_app,
+            discovery,
         })
     }
 
@@ -84,7 +96,11 @@ impl Server {
             let msg = &buf[..n];
             match (c.step, msg) {
                 (_, []) => gone.push(c.id),
-                (Step::Asked, m) if m.starts_with(b"ask\t") => {
+                (Step::Asked, askpass::REQUEST) if self.discovery => {
+                    c.step = Step::Waiting;
+                    out.push(Event::Discover { id: c.id, stem: c.stem.clone(), pid: c.pid });
+                }
+                (Step::Asked, m) if !self.discovery && m.starts_with(b"ask\t") => {
                     if askpass::send(&c.fd, askpass::GO) {
                         c.step = Step::Going;
                     } else {
@@ -96,6 +112,8 @@ impl Server {
                     out.push(Event::Ask {
                         id: c.id,
                         stem: c.stem.clone(),
+                        pid: c.pid,
+                        command: sudo_command(c.pid),
                     });
                 }
                 _ => {
@@ -143,7 +161,13 @@ impl Server {
             let Some(pid) = peer(&fd, self.uid) else {
                 continue;
             };
-            let Some(stem) = self.sim_app.clone().or_else(|| who(pid, self.uid)) else {
+            let Some(stem) = self.sim_app.clone().or_else(|| {
+                if self.discovery {
+                    discovery_app(pid)
+                } else {
+                    who(pid, self.uid)
+                }
+            }) else {
                 eprintln!("gh0st shell: askpass: refused pid {pid}");
                 continue;
             };
@@ -169,7 +193,7 @@ impl Server {
             return;
         };
         let c = self.conns.remove(at);
-        match pw {
+        match pw.filter(|_| !self.discovery) {
             Some(pw) => {
                 let mut m = askpass::ok(pw);
                 askpass::send(&c.fd, &m);
@@ -180,8 +204,9 @@ impl Server {
             }
         }
         eprintln!(
-            "gh0st shell: askpass: {} for {}",
-            if pw.is_some() { "answered" } else { "refused" },
+            "gh0st shell: {}: {} for {}",
+            if self.discovery { "root request" } else { "askpass" },
+            if pw.is_some() && !self.discovery { "answered" } else { "refused" },
             c.pid
         );
     }
@@ -232,16 +257,66 @@ fn who(pid: u32, uid: u32) -> Option<String> {
     check(Path::new("/proc"), Path::new(askpass::HELPER), pid, uid)
 }
 
+fn helper_matches(dir: &Path, helper: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(exe), Ok(ours)) = (std::fs::metadata(dir.join("exe")), std::fs::metadata(helper)) else {
+        return false;
+    };
+    (exe.dev(), exe.ino()) == (ours.dev(), ours.ino())
+}
+
+fn discovery_app(pid: u32) -> Option<String> {
+    let dir = Path::new("/proc").join(pid.to_string());
+    if !helper_matches(&dir, Path::new(askpass::REQUEST_HELPER)) {
+        return None;
+    }
+    gh0st_core::ident::app_of_cgroup(&std::fs::read_to_string(dir.join("cgroup")).ok()?)
+}
+
+/// The live sudo's argv, rather than the prompt string an app can supply.
+fn sudo_command(pid: u32) -> Option<String> {
+    use std::io::Read;
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let parent = askpass::ppid(&stat)?;
+    let file = std::fs::File::open(format!("/proc/{parent}/cmdline")).ok()?;
+    let mut raw = Vec::new();
+    file.take(513).read_to_end(&mut raw).ok()?;
+    command_text(&raw)
+}
+
+fn command_text(raw: &[u8]) -> Option<String> {
+    use std::fmt::Write;
+    if raw.len() > 512 {
+        return None;
+    }
+    let mut args = raw.strip_suffix(&[0])?.split(|&b| b == 0);
+    let sudo = args.next()?;
+    if sudo.rsplit(|&b| b == b'/').next() != Some(b"sudo") {
+        return None;
+    }
+    let mut command = String::from("sudo");
+    for arg in args {
+        command.push(' ');
+        if arg.is_empty() {
+            command.push_str("''");
+        }
+        for &b in arg {
+            match b {
+                b'!'..=b'~' if !matches!(b, b'\\' | b'\'' | b'"') => command.push(char::from(b)),
+                _ => { let _ = write!(command, "\\x{b:02x}"); }
+            }
+        }
+    }
+    (command != "sudo").then_some(command)
+}
+
 /// The app whose sudo runs helper `pid`, read under `proc`: the helper is
 /// the same file as `helper`, so an app can't point sudo at a program of
 /// its own and be handed the password; its parent is a real sudo of
 /// `uid`; and it runs in an app's cgroup, which names the app.
 fn check(proc: &Path, helper: &Path, pid: u32, uid: u32) -> Option<String> {
-    use std::os::unix::fs::MetadataExt;
     let dir = proc.join(pid.to_string());
-    let exe = std::fs::metadata(dir.join("exe")).ok()?;
-    let ours = std::fs::metadata(helper).ok()?;
-    if (exe.dev(), exe.ino()) != (ours.dev(), ours.ino()) {
+    if !helper_matches(&dir, helper) {
         return None;
     }
     let parent = askpass::ppid(&std::fs::read_to_string(dir.join("stat")).ok()?)?;
@@ -255,6 +330,17 @@ fn check(proc: &Path, helper: &Path, pid: u32, uid: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_display_preserves_argument_boundaries_and_escapes_controls() {
+        assert_eq!(
+            command_text(b"/usr/bin/sudo\0/usr/bin/true\0x y\n\0\0").as_deref(),
+            Some(r"sudo /usr/bin/true x\x20y\x0a ''")
+        );
+        assert_eq!(command_text(b"/usr/bin/sudo\0"), None);
+        assert_eq!(command_text(b"sudo\0unterminated"), None);
+        assert_eq!(command_text(&[0; 513]), None);
+    }
 
     /// A `/proc` with helper 300, its parent 200, and a stand-in binary.
     fn fixture(

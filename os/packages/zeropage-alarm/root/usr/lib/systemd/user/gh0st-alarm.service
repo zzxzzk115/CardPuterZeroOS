@@ -1,0 +1,16 @@
+[Unit]
+Description=ZeroPage OS alarm clock
+ConditionPathExists=!/var/lib/gh0st/setup
+After=pipewire-pulse.socket
+Wants=pipewire-pulse.socket
+
+[Service]
+ExecStart=/usr/bin/gh0st-alarm --service
+RuntimeDirectory=gh0st-alarm
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=default.target

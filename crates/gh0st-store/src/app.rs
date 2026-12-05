@@ -4,6 +4,7 @@
 //! gh0st-helper to refresh, install or remove. Nothing touches the network
 //! until the user asks.
 
+use gh0st_core::i18n::{Language, language, tr, tr_arg, tr_args};
 use crate::pics::Pics;
 use crate::{shots, words};
 use gh0st_app::cycle;
@@ -55,15 +56,39 @@ pub enum Filter {
 }
 
 impl Filter {
-    fn name(&self) -> &str {
+    fn presentation(&self, compact: bool) -> (&'static str, &str) {
         match self {
-            Filter::All => "All apps",
-            Filter::Updates => "Updates",
-            Filter::Installed => "Installed",
-            // The short name: the top bar drops a context that doesn't fit
-            // beside the battery.
-            Filter::Category(c) => words::category(c).1,
+            Filter::All => ("layout-grid", tr("All apps")),
+            Filter::Updates => ("download", tr("Updates")),
+            Filter::Installed => ("circle-check", tr("Installed")),
+            Filter::Category(c) => words::category(c, compact),
         }
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+    use gh0st_core::i18n::set_language;
+
+    #[test]
+    fn browse_labels_use_the_selected_language_in_both_layouts() {
+        let category = Filter::Category("System Tools".into());
+        let unknown = Filter::Category("My extra category".into());
+        set_language(Language::English);
+        assert_eq!(Filter::All.presentation(true).1, "All apps");
+        assert_eq!(category.presentation(false).1, "System Tools");
+        assert_eq!(category.presentation(true).1, "Tools");
+
+        set_language(Language::SimplifiedChinese);
+        assert_eq!(Filter::All.presentation(true).1, "所有应用");
+        assert_eq!(Filter::All.presentation(false).1, "所有应用");
+        assert_eq!(Filter::Updates.presentation(false).1, "更新");
+        assert_eq!(Filter::Installed.presentation(false).1, "已安装");
+        assert_eq!(category.presentation(false).1, "系统工具");
+        assert_eq!(category.presentation(true).1, "工具");
+        assert_eq!(unknown.presentation(false).1, "My extra category");
+        set_language(Language::English);
     }
 }
 
@@ -448,10 +473,11 @@ impl Store {
         }
         if a.flags.risky() && !self.installed.contains_key(package) {
             let line = words::risks(a.flags);
+            let title = tr_arg("Install {app}?", "{app}", &a.title);
             self.asking = Some(want);
             cx.ask(
                 ASK_INSTALL,
-                Dialog::confirm(&format!("Install {}?", a.title), &line).yes("install"),
+                Dialog::confirm(&title, &line).yes("install"),
             );
             return;
         }
@@ -605,7 +631,7 @@ impl Store {
         if f.tag == GRANT {
             if let Err(why) = &f.result {
                 if why != "Cancelled" {
-                    cx.toast_tone(Tone::Critical, &format!("Root not allowed: {why}"));
+                    cx.toast_tone(Tone::Critical, &tr_arg("Root not allowed: {why}", "{why}", &why));
                 }
             }
             self.grant_installed(cx);
@@ -653,13 +679,13 @@ impl Store {
             }
             (Outcome::Ok, "refresh") => {}
             (Outcome::Ok, "remove") => {
-                cx.toast_tone(Tone::Ok, &format!("{} removed", title(first)))
+                cx.toast_tone(Tone::Ok, &tr_arg("{app} removed", "{app}", title(first)))
             }
             (Outcome::Ok, _) if st.packages.len() > 1 => cx.toast_tone(
                 Tone::Ok,
-                &format!("{} installed", words::apps(st.packages.len())),
+                &tr_arg("{app} installed", "{app}", words::apps(st.packages.len())),
             ),
-            (Outcome::Ok, _) => cx.toast_tone(Tone::Ok, &format!("{} installed", title(first))),
+            (Outcome::Ok, _) => cx.toast_tone(Tone::Ok, &tr_arg("{app} installed", "{app}", title(first))),
             (o, op) => {
                 let failed = if st.failed.is_empty() {
                     first
@@ -836,8 +862,9 @@ impl Store {
                 let bytes = c.kb * 1024;
                 self.clean = None;
                 if code == Some(0) && bytes >= 1_000_000 {
-                    cx.toast(&format!(
-                        "Freed {} left by the old Store",
+                    cx.toast(&tr_arg(
+                        "Freed {size} left by the old Store",
+                        "{size}",
                         update::size_text(bytes)
                     ));
                 }
@@ -861,14 +888,14 @@ impl Store {
             ));
         }
         if self.queued(&a.package) {
-            return Some(("Queued".into(), Tone::Info));
+            return Some((tr("Queued").into(), Tone::Info));
         }
         if self.has_update(a) {
-            return Some(("Update".into(), Tone::Info));
+            return Some((tr("Update").into(), Tone::Info));
         }
         self.installed
             .contains_key(&a.package)
-            .then(|| ("Installed".into(), Tone::Ok))
+            .then(|| (tr("Installed").into(), Tone::Ok))
     }
 
     fn draw_list(&self, ui: &mut Ui) {
@@ -877,7 +904,7 @@ impl Store {
         };
         let shown = self.shown();
         if shown.is_empty() {
-            let text = format!("No app matches \u{201c}{}\u{201d}", self.search.query());
+            let text = tr_arg("No app matches “{query}”", "{query}", self.search.query());
             return ui.notice("search", None, &text, "Try fewer letters", &[]);
         }
         let t = *ui.theme();
@@ -953,28 +980,14 @@ impl Store {
             .iter()
             .enumerate()
             .map(|(k, f)| {
-                let (visual, label) = match f {
-                    Filter::Updates => (Visual::System { icon: "download" }, "Updates"),
-                    Filter::Installed => (
-                        Visual::System {
-                            icon: "circle-check",
-                        },
-                        "Installed",
-                    ),
-                    Filter::All => (
-                        Visual::System {
-                            icon: "layout-grid",
-                        },
-                        "All apps",
-                    ),
-                    Filter::Category(name) => {
-                        let (icon, short) = words::category(name);
-                        let tint = t.c.tints[k % t.c.tints.len()];
-                        (
-                            Visual::Badge { icon, tint },
-                            if grid { short } else { name.as_str() },
-                        )
+                let (icon, label) = f.presentation(grid);
+                let visual = if matches!(f, Filter::Category(_)) {
+                    Visual::Badge {
+                        icon,
+                        tint: t.c.tints[k % t.c.tints.len()],
                     }
+                } else {
+                    Visual::System { icon }
                 };
                 AppItem {
                     label,
@@ -1029,9 +1042,9 @@ impl Store {
         let w = area.w - 2 * (t.m.margin + 3);
         let top = area.y + 5;
         let status = if self.has_update(a) {
-            Some(("Update", Tone::Info))
+            Some((tr("Update"), Tone::Info))
         } else if self.installed.contains_key(package) {
-            Some(("Installed", Tone::Ok))
+            Some((tr("Installed"), Tone::Ok))
         } else {
             None
         };
@@ -1107,10 +1120,9 @@ impl Store {
         let removing = self.removing.as_deref() == Some(a.package.as_str());
         let label = match p.phase {
             Phase::Lists => "Checking what it needs".to_string(),
-            Phase::Download if p.total > 0 => format!(
-                "Downloading \u{b7} {} of {}",
-                update::size_text(p.done),
-                update::size_text(p.total)
+            Phase::Download if p.total > 0 => tr_args(
+                "Downloading · {done} of {total}",
+                &[("{done}", &update::size_text(p.done)), ("{total}", &update::size_text(p.total))],
             ),
             Phase::Download => "Downloading".into(),
             Phase::Install if removing => "Removing".into(),
@@ -1143,8 +1155,27 @@ impl Store {
 }
 
 impl Page for Store {
+    fn click(&mut self, from: (i32, i32), to: (i32, i32), cx: &mut Cx) {
+        if self.catalog.is_none() {
+            return;
+        }
+        match self.view {
+            View::Browse if self.layout == Layout::Grid => {
+                let Some(index) = self.browse_grid.clicked(from, to) else { return };
+                self.browse_grid.select(index);
+            }
+            View::Browse | View::List => {
+                let list = if matches!(self.view, View::Browse) { &mut self.browse_list } else { &mut self.list };
+                let Some(index) = list.clicked(from, to) else { return };
+                list.select(index);
+            }
+            _ => return,
+        }
+        self.key(Key::Enter, cx);
+    }
+
     fn title(&self) -> &str {
-        "Store"
+        tr("Store")
     }
 
     fn icon(&self) -> &str {
@@ -1154,14 +1185,14 @@ impl Page for Store {
     fn context(&self) -> Option<&str> {
         match &self.view {
             View::Browse => None,
-            View::List if !self.search.active() => Some(self.filter.name()),
+            View::List if !self.search.active() => Some(self.filter.presentation(true).1),
             View::List => None,
             View::Detail(p) | View::Shots(p, _) => self.app(p).map(|a| a.title.as_str()),
         }
     }
 
     fn about(&self) -> &str {
-        words::ABOUT
+        words::about()
     }
 
     fn start(&mut self, cx: &mut Cx) {
@@ -1273,6 +1304,10 @@ impl Page for Store {
         self.view == View::List && self.search.active()
     }
 
+    fn pinyin_input(&self) -> bool {
+        self.typing()
+    }
+
     fn back(&mut self, cx: &mut Cx) -> bool {
         match std::mem::replace(&mut self.view, View::List) {
             View::Browse => {
@@ -1366,7 +1401,7 @@ impl Page for Store {
                 .mode("App list", list && !self.search.active()),
         );
         let all = if n > 0 {
-            format!("Update all, {}", words::apps(n))
+            tr_arg("Update all, {apps}", "{apps}", words::apps(n))
         } else {
             "Update all".to_string()
         };
@@ -1381,15 +1416,15 @@ impl Page for Store {
                 .enabled(!self.engine_busy()),
         );
         let m = match self.mirror {
-            Mirror::Auto => "Auto",
+            Mirror::Auto => tr("Auto"),
             Mirror::GitHub => "GitHub",
-            Mirror::China => "China",
+            Mirror::China => tr("China"),
         };
         c.add(Command::choice(CMD_MIRROR, "Download from", m));
-        let l = match self.layout {
+        let l = tr(match self.layout {
             Layout::Grid => "Grid",
             Layout::List => "List",
-        };
+        });
         c.add(Command::choice(CMD_LAYOUT, "Categories as", l));
     }
 
@@ -1558,7 +1593,7 @@ impl Store {
         self.search.cancel();
         self.about = About::load(&p).map(|mut a| {
             if !text_font().drawable(&a.description) {
-                a.description = words::NO_ENGLISH.into();
+                a.description = words::unreadable_description().into();
             }
             a
         });
@@ -1579,7 +1614,9 @@ fn text_font() -> gh0st_app::gfx::font::Font {
 fn readable(mut c: Catalog) -> Catalog {
     let f = text_font();
     for a in &mut c.apps {
-        if !f.drawable(&a.title) {
+        if !f.drawable(&a.title)
+            || (language() == Language::English && gh0st_app::gfx::font::has_cjk(&a.title))
+        {
             a.title = a.package.clone();
         }
         if !f.drawable(&a.summary) {

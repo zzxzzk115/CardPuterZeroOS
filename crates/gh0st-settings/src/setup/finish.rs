@@ -1,6 +1,7 @@
 //! Done: what was set, then the hand-over. Enter makes the user, then
 //! `setup-finish` hands the device to them and starts the shell.
 
+use gh0st_core::i18n::tr;
 use super::{HELPER, Shared, failure};
 use gh0st_app::gfx::icon::{self, IconSize};
 use gh0st_app::gfx::widgets::{self, Hint, Message};
@@ -30,7 +31,7 @@ pub struct Finish {
     net_job: Option<(Job, String)>,
     country: String,
     zone: String,
-    network: String,
+    network: Option<String>,
 }
 
 impl Finish {
@@ -41,13 +42,17 @@ impl Finish {
         let country = sysconf::countries(&read(sysconf::COUNTRIES.into()))
             .into_iter()
             .find(|(c, _)| *c == cc)
-            .map_or(cc, |(_, n)| n);
+            .map_or_else(
+                || cc.clone(),
+                |(_, name)| gh0st_core::i18n::territory_name(&cc, &name).to_owned(),
+            );
         let zone = std::fs::read_link(super::path("/etc/localtime"))
             .ok()
             .and_then(|p| {
                 let p = p.to_string_lossy().into_owned();
                 p.split_once("zoneinfo/").map(|(_, z)| z.to_string())
             })
+            .map(|zone| gh0st_core::i18n::zone_city(&zone, &zone))
             .unwrap_or_default();
         Finish {
             label: label.into(),
@@ -57,7 +62,7 @@ impl Finish {
             net_job: None,
             country,
             zone,
-            network: "None".into(),
+            network: None,
         }
     }
 
@@ -99,7 +104,7 @@ impl Finish {
 
 impl Page for Finish {
     fn title(&self) -> &str {
-        "Ready"
+        tr("Ready")
     }
 
     fn icon(&self) -> &str {
@@ -162,7 +167,7 @@ impl Page for Finish {
                         .find(|(_, kind)| *kind != "loopback")
                         .map(|(n, _)| n.to_string())
                     {
-                        self.network = name;
+                        self.network = Some(name);
                     }
                 }
             }
@@ -214,13 +219,13 @@ impl Page for Finish {
                 for (k, v) in [
                     ("Country", self.country.as_str()),
                     ("Time zone", self.zone.as_str()),
-                    ("Network", self.network.as_str()),
+                    ("Network", self.network.as_deref().unwrap_or_else(|| tr("None"))),
                     ("Account", name.as_str()),
                 ] {
                     ui.readout(k, v);
                 }
                 if self.phase == Phase::Making {
-                    ui.progress(&format!("Making {name}"), None, 0);
+                    ui.progress(&gh0st_core::i18n::tr_arg("Making {name}", "{name}", name), None, 0);
                 } else {
                     let r = ui.rest();
                     let keys = [Hint {
@@ -246,6 +251,28 @@ fn starting(c: &mut gh0st_app::gfx::Canvas, t: &Theme, area: Rect) {
         y,
         t.c.accent,
     );
-    let tr = Rect::new(area.x, y + s + 12, area.w, 18);
-    widgets::text_centre(c, t.f.body, tr, "Starting\u{2026}", t.c.fg);
+    let line = Rect::new(area.x, y + s + 12, area.w, 18);
+    widgets::text_centre(c, t.f.body, line, tr("Starting…"), t.c.fg);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gh0st_core::i18n::{Language, set_language};
+
+    #[test]
+    fn the_setup_handover_uses_the_selected_language() {
+        let theme = Theme::new(gh0st_app::gfx::theme::MINT);
+        let frame = |language| {
+            set_language(language);
+            let mut canvas = gh0st_app::gfx::Canvas::new(theme.m.width, theme.m.height);
+            let area = canvas.bounds();
+            starting(&mut canvas, &theme, area);
+            canvas
+        };
+        let english = frame(Language::English);
+        let chinese = frame(Language::SimplifiedChinese);
+        set_language(Language::English);
+        assert!(english.pixels() != chinese.pixels());
+    }
 }

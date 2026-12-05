@@ -364,7 +364,7 @@ impl Switcher {
             let index = index as usize;
             let card = match index.checked_sub(1).map(|i| &self.apps[i]) {
                 None => CardView {
-                    label: "Home",
+                    label: gh0st_core::i18n::tr("Home"),
                     note: "",
                     // An empty line, so every badge sits on one row.
                     stats: Some(""),
@@ -376,7 +376,7 @@ impl Switcher {
                 Some(app) => CardView {
                     label: &app.name,
                     note: match app.state {
-                        State::Closing => "Closing\u{2026}",
+                        State::Closing => gh0st_core::i18n::tr("Closing…"),
                         _ => "",
                     },
                     stats: Some(self.stats_of(&app.id)),

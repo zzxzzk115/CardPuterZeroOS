@@ -43,7 +43,7 @@ impl Packages {
 
 impl Page for Packages {
     fn title(&self) -> &str {
-        "Packages"
+        gh0st_core::i18n::tr("Packages")
     }
 
     fn icon(&self) -> &str {
@@ -51,7 +51,7 @@ impl Page for Packages {
     }
 
     fn context(&self) -> Option<&str> {
-        Some("Updates")
+        Some(gh0st_core::i18n::tr("Updates"))
     }
 
     fn key(&mut self, key: Key, cx: &mut Cx) {
@@ -86,7 +86,7 @@ impl Page for Packages {
                 self.unused
                     .iter()
                     .zip(&sizes)
-                    .map(|(u, size)| Row::info(&u.name, size).icon(UNUSED_ICON).note("unused")),
+                    .map(|(u, size)| Row::info(&u.name, size).icon(UNUSED_ICON).note(gh0st_app::i18n::tr("unused"))),
             )
             .collect();
         ui.list(&self.list, &rows);
@@ -108,7 +108,7 @@ impl Page for UnusedDetails {
     }
 
     fn context(&self) -> Option<&str> {
-        Some("Packages")
+        Some(gh0st_core::i18n::tr("Packages"))
     }
 
     fn draw(&self, ui: &mut Ui) {
@@ -119,7 +119,7 @@ impl Page for UnusedDetails {
         }
         ui.readout("Version", words::short_version(&u.version));
         ui.readout("Frees", &update::size_text(u.size));
-        ui.readout("Why", "Nothing needs it now");
+        ui.readout("Why", gh0st_core::i18n::tr("Nothing needs it now"));
     }
 }
 
@@ -137,7 +137,7 @@ impl Page for Details {
     }
 
     fn context(&self) -> Option<&str> {
-        Some("Packages")
+        Some(gh0st_core::i18n::tr("Packages"))
     }
 
     fn draw(&self, ui: &mut Ui) {
@@ -149,16 +149,16 @@ impl Page for Details {
         ui.readout("Version", &words::versions(p));
         ui.readout("Download", &update::size_text(p.size));
         let from = match p.group {
-            Group::Gh0st => "Gh0st OS",
+            Group::Gh0st => gh0st_core::OS_NAME,
             Group::Security => "Debian security",
             Group::System => "Debian",
         };
-        ui.readout("From", from);
+        ui.readout("From", gh0st_core::i18n::tr(from));
         let after = match p.restart {
             Restart::Device => "The device restarts",
-            Restart::Shell => "Gh0st restarts",
+            Restart::Shell => "ZeroPage OS restarts",
             Restart::None => "Nothing",
         };
-        ui.readout("After", after);
+        ui.readout("After", gh0st_core::i18n::tr(after));
     }
 }

@@ -178,6 +178,31 @@ pub struct App {
 }
 
 impl App {
+    fn uses_builtin_labels(&self) -> bool {
+        self.ours
+            || (self.file == "recorder.desktop"
+                && self.entry.exec.split_whitespace().next()
+                    == Some("/usr/share/APPLaunch/bin/M5CardputerZero-Recorder"))
+    }
+
+    pub fn display_name(&self) -> &str {
+        if self.uses_builtin_labels() {
+            if let Some(name) = crate::i18n::app_name(&self.file) {
+                return name;
+            }
+        }
+        self.entry.display_name(crate::i18n::language())
+    }
+
+    pub fn display_comment(&self) -> &str {
+        if self.uses_builtin_labels() {
+            if let Some(comment) = crate::i18n::app_comment(&self.file) {
+                return comment;
+            }
+        }
+        self.entry.display_comment(crate::i18n::language())
+    }
+
     /// True when `name` means this app: its desktop file stem (`update`)
     /// or the program its `Exec` runs (`gh0st-update`). Notices and the
     /// shell link name apps either way.
@@ -262,6 +287,10 @@ pub fn folder(c: &crate::config::Config, file: &str) -> String {
 
 pub fn folder_key(file: &str) -> String {
     app_key(file, "folder")
+}
+
+pub fn blocks_root_compat(c: &crate::config::Config, file: &str) -> bool {
+    c.get_bool(&app_key(file, "root_compat_blocked")).unwrap_or(false)
 }
 
 /// How an app runs: in the sandbox or not, and what it may reach there.
@@ -545,6 +574,28 @@ mod tests {
 
     fn names(apps: &[App]) -> Vec<&str> {
         apps.iter().map(|a| a.entry.name.as_str()).collect()
+    }
+
+    #[test]
+    fn the_bundled_recorder_has_a_locale_alias_without_changing_its_id() {
+        use crate::i18n::{Language, set_language};
+
+        let exe = "/usr/share/APPLaunch/bin/M5CardputerZero-Recorder";
+        let mut app = App::for_test(
+            DesktopEntry { name: "Rec".into(), exec: exe.into(), ..DesktopEntry::default() },
+            false,
+        );
+        app.file = "recorder.desktop".into();
+        set_language(Language::English);
+        assert_eq!(app.display_name(), "Recorder");
+        set_language(Language::SimplifiedChinese);
+        assert_eq!(app.display_name(), "录音机");
+        assert_eq!(app.display_comment(), "用麦克风录制声音");
+        assert_eq!(app.id(), "recorder");
+        assert_eq!(app.entry.exec, exe);
+
+        app.entry.exec = "/opt/recorder".into();
+        assert_eq!(app.display_name(), "Rec");
     }
 
     #[test]

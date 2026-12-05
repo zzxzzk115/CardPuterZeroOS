@@ -405,6 +405,31 @@ pub fn notice_dir(notify: &Path, stem: &str) -> PathBuf {
     notify.join(stem)
 }
 
+/// More for one sandbox: the Desktop's apps on the TV need its Wayland
+/// socket and its look, and have no business with the device's own input
+/// or displays.
+#[derive(Default)]
+pub struct Extra<'a> {
+    /// Shown as they are: a socket in the runtime folder.
+    pub binds: &'a [PathBuf],
+    /// Shown read-only: a folder of files the app reads.
+    pub ro_binds: &'a [PathBuf],
+    /// Device nodes stood in for by /dev/null.
+    pub hide: &'a [PathBuf],
+    /// Folders emptied: /dev/input.
+    pub empty: &'a [PathBuf],
+    /// Folders made, in an emptied one.
+    pub dirs: &'a [PathBuf],
+    /// Device nodes shown under another name, after `hide`: a virtual
+    /// panel's framebuffer as /dev/fb1.
+    pub devices: &'a [(PathBuf, PathBuf)],
+    /// Symlinks made: (target, link).
+    pub symlinks: &'a [(PathBuf, PathBuf)],
+    /// Report a launcher app's attempts to use sudo; this helper is
+    /// unprivileged and cannot talk to the password server.
+    pub root_discovery: bool,
+}
+
 /// The bwrap command that runs `inner` for app `stem` with `grants`.
 /// `notify` is the shared notice folder; the app's own one is bound there.
 /// None without a home or a runtime folder: no sandbox is better than one
@@ -415,6 +440,18 @@ pub fn argv(
     stem: &str,
     notify: &Path,
     inner: &[OsString],
+) -> Option<Vec<OsString>> {
+    argv_with(host, grants, stem, notify, inner, &Extra::default())
+}
+
+/// As `argv`, with `extra`.
+pub fn argv_with(
+    host: &Host,
+    grants: Grants,
+    stem: &str,
+    notify: &Path,
+    inner: &[OsString],
+    extra: &Extra,
 ) -> Option<Vec<OsString>> {
     if host.home.as_os_str().is_empty() || host.runtime.as_os_str().is_empty() {
         return None;
@@ -461,6 +498,32 @@ pub fn argv(
         for n in &host.sound_nodes {
             a.pair("--dev-bind", n, n);
         }
+    }
+    for p in extra.binds {
+        a.pair("--bind-try", p, p);
+    }
+    for p in extra.ro_binds {
+        a.pair("--ro-bind-try", p, p);
+    }
+    for d in extra.empty {
+        a.one("--tmpfs", d);
+    }
+    for n in extra.hide {
+        a.pair("--dev-bind-try", "/dev/null", n);
+    }
+    for d in extra.dirs {
+        a.one("--dir", d);
+    }
+    for (src, dst) in extra.devices {
+        a.pair("--dev-bind", src, dst);
+    }
+    for (target, link) in extra.symlinks {
+        a.pair("--symlink", target, link);
+    }
+    if extra.root_discovery {
+        let request = crate::askpass::request_path(&host.runtime);
+        a.pair("--bind", &request, &request);
+        a.pair("--ro-bind", crate::askpass::REQUEST_HELPER, "/usr/bin/sudo");
     }
     a.raw("--");
     a.0.extend(inner.iter().cloned());
@@ -538,9 +601,31 @@ pub struct Cgroups {
 impl Cgroups {
     /// The shell's own cgroup, if it may make cgroups there.
     pub fn own() -> Option<Cgroups> {
+        Cgroups::at(Cgroups::mine()?)
+    }
+
+    /// From inside an app's `app-<stem>`, the shell's cgroup above it: an
+    /// app of ours that starts apps (the Desktop) gives each its own
+    /// beside it, so each is named for itself.
+    pub fn of_shell() -> Option<Cgroups> {
+        let mine = Cgroups::mine()?;
+        let up = mine
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("app-"));
+        Cgroups::at(if up {
+            mine.parent()?.to_path_buf()
+        } else {
+            mine
+        })
+    }
+
+    fn mine() -> Option<PathBuf> {
         let body = std::fs::read_to_string("/proc/self/cgroup").ok()?;
         let rel = body.lines().find_map(|l| l.strip_prefix("0::"))?;
-        let unit = Path::new("/sys/fs/cgroup").join(rel.trim_start_matches('/'));
+        Some(Path::new("/sys/fs/cgroup").join(rel.trim_start_matches('/')))
+    }
+
+    fn at(unit: PathBuf) -> Option<Cgroups> {
         let probe = unit.join("app-gh0st-probe");
         let ok = std::fs::create_dir(&probe).is_ok() || probe.is_dir();
         let _ = std::fs::remove_dir(&probe);
@@ -735,6 +820,88 @@ mod tests {
     /// The flag and its arguments, `n` of them, wherever it appears.
     fn has(v: &[String], want: &[&str]) -> bool {
         v.windows(want.len()).any(|w| w == want)
+    }
+
+    #[test]
+    fn root_discovery_exposes_only_the_unprivileged_request_socket() {
+        let host = host();
+        let extra = Extra { root_discovery: true, ..Default::default() };
+        let v = argv_with(
+            &host,
+            Grants::default(),
+            "demo",
+            Path::new("/home/u/.local/share/gh0st/notices"),
+            &["/usr/bin/true".into()],
+            &extra,
+        )
+        .unwrap();
+        let v: Vec<String> = v.into_iter().map(|arg| arg.into_string().unwrap()).collect();
+        let request = crate::askpass::request_path(&host.runtime);
+        let at = |want: &[&str]| v.windows(want.len()).position(|w| w == want);
+        assert!(
+            at(&["--bind", request.to_str().unwrap(), request.to_str().unwrap()]).unwrap()
+                > at(&["--tmpfs", host.runtime.to_str().unwrap()]).unwrap()
+        );
+        assert!(has(&v, &["--ro-bind", crate::askpass::REQUEST_HELPER, "/usr/bin/sudo"]));
+        assert!(!v.iter().any(|arg| Path::new(arg) == crate::askpass::socket_path(&host.runtime)));
+    }
+
+    #[test]
+    fn extras_show_the_desktops_socket_and_hide_input_and_displays() {
+        let notify = Path::new("/home/u/.local/share/gh0st/notices");
+        let inner = [OsString::from("/usr/bin/foot")];
+        let extra = Extra {
+            binds: &[PathBuf::from("/run/user/1000/wayland-0")],
+            ro_binds: &[PathBuf::from("/run/user/1000/gh0st-desktop")],
+            hide: &[PathBuf::from("/dev/fb1"), PathBuf::from("/dev/dri/card1")],
+            empty: &[PathBuf::from("/dev/input")],
+            dirs: &[PathBuf::from("/dev/input/by-path")],
+            devices: &[(PathBuf::from("/dev/fb2"), PathBuf::from("/dev/fb1"))],
+            symlinks: &[(
+                PathBuf::from("../event1"),
+                PathBuf::from("/dev/input/by-path/kb"),
+            )],
+            root_discovery: false,
+        };
+        let v = argv_with(&host(), Grants::default(), "foot", notify, &inner, &extra).unwrap();
+        let v: Vec<String> = v.iter().map(|s| s.to_string_lossy().into_owned()).collect();
+        let at = |want: &[&str]| v.windows(want.len()).position(|w| w == want);
+        // After the runtime folder's tmpfs, or it would hide them again.
+        let tmpfs = at(&["--tmpfs", "/run/user/1000"]).unwrap();
+        let sock = at(&[
+            "--bind-try",
+            "/run/user/1000/wayland-0",
+            "/run/user/1000/wayland-0",
+        ]);
+        assert!(sock.unwrap() > tmpfs);
+        assert!(has(
+            &v,
+            &[
+                "--ro-bind-try",
+                "/run/user/1000/gh0st-desktop",
+                "/run/user/1000/gh0st-desktop"
+            ]
+        ));
+        assert!(has(&v, &["--tmpfs", "/dev/input"]));
+        assert!(has(&v, &["--dev-bind-try", "/dev/null", "/dev/fb1"]));
+        assert!(has(&v, &["--dev-bind-try", "/dev/null", "/dev/dri/card1"]));
+        let sep = v.iter().position(|s| s == "--").unwrap();
+        assert!(at(&["--tmpfs", "/dev/input"]).unwrap() < sep);
+        // The panel's framebuffer goes over fb1 after fb1 is hidden.
+        let hidden = at(&["--dev-bind-try", "/dev/null", "/dev/fb1"]).unwrap();
+        let shown = at(&["--dev-bind", "/dev/fb2", "/dev/fb1"]).unwrap();
+        assert!(hidden < shown && shown < sep);
+        assert!(
+            at(&["--dir", "/dev/input/by-path"]).unwrap()
+                < at(&["--symlink", "../event1", "/dev/input/by-path/kb"]).unwrap()
+        );
+        // Without extras, nothing of them.
+        let plain = argv(&host(), Grants::default(), "foot", notify, &inner).unwrap();
+        assert!(
+            !plain
+                .iter()
+                .any(|s| s.to_string_lossy().contains("wayland"))
+        );
     }
 
     #[test]

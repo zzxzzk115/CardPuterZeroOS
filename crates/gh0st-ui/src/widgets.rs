@@ -4,12 +4,13 @@
 //! docs/design.md says how they are used.
 
 use crate::canvas::Canvas;
-use crate::color::{Color, mix};
+use crate::color::{Color, mix, rgb};
 use crate::font::Font;
 use crate::geom::Rect;
 use crate::icon::{self, IconSize};
 use crate::image::Image;
 use crate::theme::{self, Theme, Tone};
+use gh0st_core::i18n::tr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Net {
@@ -173,13 +174,30 @@ pub fn soft(t: &Theme) -> Color {
 /// the title does not fit, the context goes first, then Bluetooth, then the
 /// title shortens; the clock and battery always stay.
 pub fn status_bar(c: &mut Canvas, t: &Theme, s: &Status) {
-    if !draw_status(c, t, s, s.bluetooth) {
-        draw_status(c, t, s, false);
+    status_bar_with_input(c, t, s, None);
+}
+
+/// Adds the current input mode next to the device indicators. Highlight it
+/// while the input method is enabled.
+pub fn status_bar_with_input(
+    c: &mut Canvas,
+    t: &Theme,
+    s: &Status,
+    input_mode: Option<(&str, bool)>,
+) {
+    if !draw_status(c, t, s, s.bluetooth, input_mode) {
+        draw_status(c, t, s, false, input_mode);
     }
 }
 
 /// False when the title needs Bluetooth's room and `bluetooth` may give it.
-fn draw_status(c: &mut Canvas, t: &Theme, s: &Status, bluetooth: bool) -> bool {
+fn draw_status(
+    c: &mut Canvas,
+    t: &Theme,
+    s: &Status,
+    bluetooth: bool,
+    input_mode: Option<(&str, bool)>,
+) -> bool {
     let r = Rect::new(0, 0, t.m.width, t.m.bar_h);
     c.clear(r, t.c.bg);
     let inner = Rect::new(t.m.pad, 0, r.w - 2 * t.m.pad, r.h - 1);
@@ -209,6 +227,10 @@ fn draw_status(c: &mut Canvas, t: &Theme, s: &Status, bluetooth: bool) -> bool {
             icon::draw(c, "radio-tower", IconSize::Tiny, x, inner.y + 2, t.c.fg);
             x -= 8;
         }
+    }
+    if let Some((label, enabled)) = input_mode {
+        let color = if enabled { t.c.accent } else { t.c.soft() };
+        x = text_right(c, t.f.small_bold, x, inner, label, color) - 8;
     }
     if s.notices > 0 {
         let n = Count::new(s.notices);
@@ -470,7 +492,8 @@ pub fn hint_bar(c: &mut Canvas, t: &Theme, hints: &[Hint], right: Option<Hint>) 
     let y = r.y + (r.h - t.m.pill_h) / 2;
     let end = key_row(c, t, t.m.pad, y, hints);
     if let Some(h) = right {
-        let lw = t.f.small.measure(h.label);
+        let label = tr(h.label);
+        let lw = t.f.small.measure(label);
         let lx = r.right() - t.m.pad - lw;
         let kx = lx - 4 - pills_w(t, h.key);
         if kx >= end + 12 {
@@ -479,7 +502,7 @@ pub fn hint_bar(c: &mut Canvas, t: &Theme, hints: &[Hint], right: Option<Hint>) 
                 c,
                 t.f.small,
                 Rect::new(lx, y, lw, t.m.pill_h),
-                h.label,
+                label,
                 t.c.muted,
             );
         }
@@ -500,8 +523,9 @@ pub fn key_row(c: &mut Canvas, t: &Theme, x: i32, y: i32, hints: &[Hint]) -> i32
             Pill::Normal
         };
         x = pills(c, t, x, y, h.key, style) + 4;
-        let lr = Rect::new(x, y, t.f.small.measure(h.label), t.m.pill_h);
-        x = text_in(c, t.f.small, lr, h.label, t.c.muted);
+        let label = tr(h.label);
+        let lr = Rect::new(x, y, t.f.small.measure(label), t.m.pill_h);
+        x = text_in(c, t.f.small, lr, label, t.c.muted);
     }
     x
 }
@@ -510,7 +534,7 @@ pub fn key_row(c: &mut Canvas, t: &Theme, x: i32, y: i32, hints: &[Hint]) -> i32
 pub fn key_row_w(t: &Theme, hints: &[Hint]) -> i32 {
     hints
         .iter()
-        .map(|h| pills_w(t, h.key) + 4 + t.f.small.measure(h.label))
+        .map(|h| pills_w(t, h.key) + 4 + t.f.small.measure(tr(h.label)))
         .sum::<i32>()
         + 12 * (hints.len() as i32 - 1).max(0)
 }
@@ -564,7 +588,7 @@ fn chip_ink_w(t: &Theme, ch: &Chip) -> i32 {
     let word = if ch.word.is_empty() {
         0
     } else {
-        t.f.chip.measure(ch.word) + busy
+        t.f.chip.measure(tr(ch.word)) + busy
     };
     // A word stands alone; only a chip with none shows its icon.
     if ch.word.is_empty() && !ch.icon.is_empty() {
@@ -590,10 +614,10 @@ pub fn bar_widths(t: &Theme, chips: &[Chip; 5]) -> [i32; 5] {
 fn chip_ink(c: &mut Canvas, t: &Theme, r: Rect, ch: &Chip, ink: Color, icon_ink: Color) {
     let busy;
     let word = if ch.look == Look::Busy {
-        busy = format!("{}\u{2026}", ch.word);
+        busy = format!("{}\u{2026}", tr(ch.word));
         busy.as_str()
     } else {
-        ch.word
+        tr(ch.word)
     };
     let inner = r;
     // Centred, so the padding is even on both sides.
@@ -736,7 +760,7 @@ pub fn search_bar(c: &mut Canvas, t: &Theme, query: &str) {
     let tx = x + s + 6;
     let right = r.right() - t.m.pad;
     let cancel = Rect::new(0, r.y + 1, 0, r.h - 1);
-    let lx = text_right(c, t.f.small, right, cancel, "cancel", t.c.muted);
+    let lx = text_right(c, t.f.small, right, cancel, tr("cancel"), t.c.muted);
     let pill = pills_w(t, "Esc");
     pills(
         c,
@@ -1186,7 +1210,8 @@ pub fn menu_row(
     }
     let gap = if keys_w > 0 { keys_w + 6 } else { 0 };
     let body = Rect::new(r.x, r.y, r.w - gap, r.h);
-    row_body(c, t, body, row, selected, dim, false);
+    let row = Row { label: tr(row.label), ..*row };
+    row_body(c, t, body, &row, selected, dim, false);
 }
 
 /// How a key pill is drawn.
@@ -1258,14 +1283,14 @@ pub fn keys_line(
     let end = pills(c, t, x, y, keys, Pill::Normal);
     let mut right = r.right() - 8;
     if !value.is_empty() {
-        right = text_right(c, t.f.small, right, r, value, t.c.muted) - 8;
+        right = text_right(c, t.f.small, right, r, tr(value), t.c.muted) - 8;
     }
     let lx = (x + keys_w).max(end) + 8;
     text_in(
         c,
         t.f.small,
         Rect::new(lx, r.y, right - lx, r.h),
-        label,
+        tr(label),
         t.c.fg,
     );
 }
@@ -1418,7 +1443,7 @@ pub fn section(c: &mut Canvas, t: &Theme, r: Rect, label: &str) {
         c,
         t.f.small_bold,
         Rect::new(r.x + 9, r.y, r.w - 9, r.h),
-        label,
+        tr(label),
         t.c.accent,
     );
 }
@@ -1443,7 +1468,7 @@ pub fn qr_card(c: &mut Canvas, t: &Theme, r: Rect, text: &str, lines: &[(&str, &
             c,
             t.f.small,
             Rect::new(tx, y, tw, t.m.field_label_h),
-            label,
+            tr(label),
             t.c.muted,
         );
         let vr = Rect::new(tx, y + t.m.field_label_h, tw, value_h);
@@ -1456,7 +1481,7 @@ pub fn qr_card(c: &mut Canvas, t: &Theme, r: Rect, text: &str, lines: &[(&str, &
 /// Label on the left in sans, value on the right in mono: a readout.
 pub fn readout(c: &mut Canvas, t: &Theme, r: Rect, label: &str, value: &str) {
     let x = r.x + 9;
-    text_in(c, t.f.small, Rect::new(x, r.y, 76, r.h), label, t.c.muted);
+    text_in(c, t.f.small, Rect::new(x, r.y, 76, r.h), tr(label), t.c.muted);
     let vx = x + 78;
     text_in(
         c,
@@ -1510,7 +1535,7 @@ pub fn text_field(
     let inner = Rect::new(r.x + 8, r.y, r.w - 16, r.h);
     let f = t.f.body;
     let end = if text.is_empty() {
-        text_in(c, f, inner, placeholder, t.c.muted);
+        text_in(c, f, inner, tr(placeholder), t.c.muted);
         inner.x
     } else if masked {
         // As many dots as fit: a long password doesn't run off the field.
@@ -1560,7 +1585,7 @@ pub struct Field<'a> {
 /// the field, and its error line. Returns the height it took.
 pub fn form_field(c: &mut Canvas, t: &Theme, r: Rect, f: &Field) -> i32 {
     let lr = Rect::new(r.x + 3, r.y, r.w - 6, t.m.field_label_h - 1);
-    text_in(c, t.f.small, lr, f.label, t.c.muted);
+    text_in(c, t.f.small, lr, tr(f.label), t.c.muted);
     let fr = Rect::new(r.x, r.y + t.m.field_label_h, r.w, t.m.field_h);
     text_field(c, t, fr, f.text, f.masked, f.focused, f.placeholder);
     let Some(why) = f.error else {
@@ -1574,7 +1599,7 @@ pub fn form_field(c: &mut Canvas, t: &Theme, r: Rect, f: &Field) -> i32 {
 /// foot.
 pub fn field_note(c: &mut Canvas, t: &Theme, fr: Rect, note: &str) -> i32 {
     let nr = Rect::new(fr.x + 3, fr.bottom() + 2, fr.w - 6, t.m.field_note_h);
-    text_in(c, t.f.small, nr, note, t.c.muted);
+    text_in(c, t.f.small, nr, tr(note), t.c.muted);
     nr.bottom()
 }
 
@@ -1593,7 +1618,7 @@ pub fn field_error(c: &mut Canvas, t: &Theme, fr: Rect, why: &str) -> i32 {
         t.c.critical,
     );
     let tr = Rect::new(nr.x + s + 4, nr.y, nr.w - s - 4, nr.h);
-    text_in(c, t.f.small, tr, why, t.c.critical);
+    text_in(c, t.f.small, tr, gh0st_core::i18n::tr(why), t.c.critical);
     nr.bottom()
 }
 
@@ -1609,7 +1634,7 @@ pub fn card(c: &mut Canvas, t: &Theme, r: Rect, title: &str, edge: Color) -> Rec
     lifted(c, t, r, t.m.card_r);
     c.stroke_round_rect(r, t.m.card_r, mix(t.c.surface, edge, 120));
     let head = card_head(t, r);
-    text_in(c, t.f.body_bold, head, title, t.c.fg);
+    text_in(c, t.f.body_bold, head, tr(title), t.c.fg);
     let y = head.bottom() + t.m.card_gap;
     let i = t.m.card_inset;
     Rect::new(r.x + i, y, r.w - 2 * i, r.bottom() - 1 - t.m.card_pad - y)
@@ -1645,6 +1670,7 @@ pub fn toast(
     text: &str,
     held: Option<u8>,
 ) -> Rect {
+    let text = tr(text);
     let s = IconSize::Tiny as i32;
     let w = (8 + s + 5 + t.f.small_bold.measure(text) + 10).min(t.m.width - 2 * t.m.margin);
     let h = t.m.toast_h;
@@ -1676,6 +1702,7 @@ pub fn toast(
 /// The shell's urgent word over any app, in its tone's colour. It takes the
 /// top bar's place, so the page under it neither moves nor hides.
 pub fn banner(c: &mut Canvas, t: &Theme, text: &str, tone: Tone) -> Rect {
+    let text = tr(text);
     let r = Rect::new(0, 0, t.m.width, t.m.bar_h);
     c.fill(r, t.c.tone(tone));
     let s = IconSize::Tiny as i32;
@@ -1744,7 +1771,7 @@ pub struct Message<'a> {
 /// A message that fills `area`: a large icon, a line, a note, and the keys
 /// that act on it. Empty lists and errors use it.
 pub fn message(c: &mut Canvas, t: &Theme, area: Rect, m: &Message) {
-    let (icon_name, text, note, keys) = (m.icon, m.text, m.note, m.keys);
+    let (icon_name, text, note, keys) = (m.icon, tr(m.text), tr(m.note), m.keys);
     let ink = m.tone.map_or(t.c.muted, |k| t.c.tone(k));
     // A note breaks at each `\n`, and wraps where a line is too long.
     let w = area.w - 24;
@@ -1793,7 +1820,7 @@ pub fn progress(c: &mut Canvas, t: &Theme, r: Rect, label: &str, value: Option<u
         c,
         t.f.small,
         Rect::new(line.x, line.y, right - line.x, line.h),
-        label,
+        tr(label),
         t.c.fg,
     );
     let bar = Rect::new(r.x, line.bottom() + 3, r.w, 4);
@@ -1845,7 +1872,7 @@ pub fn stepper(c: &mut Canvas, t: &Theme, r: Rect, steps: &[&str], current: usiz
             c,
             f,
             Rect::new(cx - step_w / 2, r.y + 12, step_w, 14),
-            name,
+            tr(name),
             ink,
         );
     }
@@ -1871,7 +1898,7 @@ pub fn busy(c: &mut Canvas, t: &Theme, area: Rect, text: &str, phase: u8) {
 pub fn disabled_row(c: &mut Canvas, t: &Theme, r: Rect, icon_name: &str, label: &str, why: &str) {
     let ink = t.c.disabled();
     let x = icon_tile(c, t, r, icon_name, t.c.border, ink);
-    let wx = text_right(c, t.f.small, r.right() - 8, r, why, ink);
+    let wx = text_right(c, t.f.small, r.right() - 8, r, tr(why), ink);
     text_in(c, t.f.body, Rect::new(x, r.y, wx - 8 - x, r.h), label, ink);
 }
 
@@ -1967,6 +1994,7 @@ pub fn lock_screen(c: &mut Canvas, t: &Theme, s: &Status, l: &Lock) {
         None => field.y,
     };
     if let Some((tone, text)) = l.note {
+        let text = tr(text);
         let col = match tone {
             Tone::Info => soft(t),
             _ => t.c.tone(tone),
@@ -2036,6 +2064,45 @@ mod tests {
     use super::*;
     use crate::color::contrast;
     use crate::theme::PALETTES;
+
+    #[test]
+    fn lock_screen_draws_checking_in_the_display_language() {
+        use gh0st_core::i18n::{Language, set_language};
+
+        let t = Theme::new(crate::theme::MINT);
+        let s = Status {
+            dock: &[],
+            front: None,
+            icon: "",
+            title: "",
+            context: "",
+            tabs: &[],
+            front_tab: 0,
+            item: None,
+            clock: "",
+            battery: None,
+            net: Net::None,
+            bluetooth: false,
+            notices: 0,
+        };
+        let draw = |note| {
+            let mut c = Canvas::new(t.m.width, t.m.height);
+            lock_screen(&mut c, &t, &s, &Lock {
+                clock: "20:24",
+                date: "",
+                field: Some(4),
+                ready: false,
+                note: Some((Tone::Info, note)),
+                bell: false,
+            });
+            c
+        };
+        set_language(Language::SimplifiedChinese);
+        let chinese = draw("正在检查…");
+        assert!(draw("Checking…").pixels() == chinese.pixels());
+        set_language(Language::English);
+        assert!(draw("Checking…").pixels() != chinese.pixels());
+    }
 
     #[test]
     fn system_symbols_read_on_the_neutral_badge() {
@@ -2121,6 +2188,41 @@ mod tests {
                 let span = changed.iter().max().unwrap() - changed.iter().min().unwrap();
                 assert!(span < BATTERY_W, "{} {percent}%: {span}", p.name);
             }
+        }
+    }
+}
+
+/// Draw the USB mouse cursor into an application or launcher frame.
+pub fn pointer(c: &mut Canvas, x: i32, y: i32) {
+    const ARROW: &[&str] = &[
+        "#",
+        "##",
+        "#.#",
+        "#..#",
+        "#...#",
+        "#....#",
+        "#.....#",
+        "#......#",
+        "#.......#",
+        "#........#",
+        "#.........#",
+        "#......#####",
+        "#...#..#",
+        "#..##..#",
+        "#.#  #..#",
+        "##   #..#",
+        "#     #..#",
+        "      #..#",
+        "       ##",
+    ];
+    for (dy, row) in ARROW.iter().enumerate() {
+        for (dx, pixel) in row.bytes().enumerate() {
+            let ink = match pixel {
+                b'#' => rgb(0, 0, 0),
+                b'.' => rgb(255, 255, 255),
+                _ => continue,
+            };
+            c.fill(Rect::new(x + dx as i32, y + dy as i32, 1, 1), ink);
         }
     }
 }

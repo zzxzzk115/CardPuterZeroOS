@@ -475,9 +475,12 @@ Esc held 0.7 s on home, or Power in the menu, asks "Restart?". 6 Restart
 is a held chip, as All in the switcher: every app closes first. A tap says
 to hold it, and Esc cancels. A tap of Esc on home says "Hold Esc for power".
 There is no Off: the side switch powers off, through a full shutdown. While
-the system goes down, restarting or shutting down, the screen shows the mark,
-"Gh0st OS" and which it is. A flat battery shuts down with the power still
-on, so that screen also asks for the switch.
+the system goes down, the screen shows the ZeroPage OS mark and the shutdown
+or restart message. A moving highlight loops in the eight blocks while the
+device is busy. The boot screen uses the same animation until setup or the
+shell draws its first frame. Turning Animations off leaves a static screen.
+A flat battery shuts down with the power still on, so that screen also asks
+for the switch.
 
 ![The switcher](design/37-switcher.png)
 

@@ -2,6 +2,7 @@
 # Builds Gh0st OS in the build container. Same on the Mac and on CI.
 #   os/build.sh fetch             download and verify the pinned inputs
 #   os/build.sh debs              build our packages
+#   os/build.sh alarm             build the standalone alarm and language packs
 #   os/build.sh camd              the camera helper alone, into os/out/camd
 #   os/build.sh modules           the drivers alone, into os/out/modules
 #   os/build.sh image release     build the disk image into os/out/
@@ -9,6 +10,8 @@
 #   os/build.sh smoke             first boot of the image in QEMU
 #   os/build.sh relock release    accept the packages and units of the last build
 #   os/build.sh publish edge      add the built debs to the apt site in os/out/pages/apt
+#   os/build.sh zeropage-feed stable HTTPS_URI FINGERPRINT
+#                                stage a separately signed ZeroPage snapshot
 #   os/build.sh resign            sign the apt site again, nothing added
 #   os/build.sh store             the Store's catalog from M5's registry, after publish or resign
 #   os/build.sh shell             a shell in the container
@@ -33,7 +36,8 @@ if ! docker image inspect "$tag" >/dev/null 2>&1; then
 fi
 
 # The container can't read a worktree's .git, so the commit comes as env.
-SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$root" log -1 --format=%ct)}
+requested_epoch=${SOURCE_DATE_EPOCH:-}
+SOURCE_DATE_EPOCH=${requested_epoch:-$(git -C "$root" log -1 --format=%ct)}
 GH0ST_GIT_REV=$(git -C "$root" rev-parse --short HEAD)
 git -C "$root" diff --quiet HEAD || GH0ST_GIT_REV=$GH0ST_GIT_REV.dirty
 # Each of our packages takes its version from the last commit that touched
@@ -45,14 +49,20 @@ changed() {
     git -C "$root" log -1 --format="$fmt" -- "$@"
 }
 GH0ST_STAMP=$(changed '%ct.%h' crates native assets packaging Cargo.toml Cargo.lock \
-    os/packages/gh0st os/packages/gh0st-term os/packages/gh0st-camera os/packages/gh0st-media)
+    os/packages/gh0st os/packages/gh0st-term os/packages/gh0st-camera os/packages/gh0st-media \
+    os/packages/gh0st-desktop ':(exclude)assets/locale')
+GH0ST_LOCALES_STAMP=$(changed '%ct' assets/locale os/packages/gh0st-locales)
+if [ -z "$GH0ST_LOCALES_STAMP" ] ||
+   ! git -C "$root" diff --quiet HEAD -- assets/locale os/packages/gh0st-locales; then
+    GH0ST_LOCALES_STAMP=${requested_epoch:-$(date +%s)}
+fi
 # gh0st-camera's Depends pins libcamera exactly: a new pin is a new
 # version, or the repo keeps the old deb under the same name.
 libcamera=$(git -C "$root" log -1 --format='%ct.%h' -G'libcamera' -- os/lock.json)
 [ "${libcamera%%.*}" -gt "${GH0ST_STAMP%%.*}" ] 2>/dev/null && GH0ST_STAMP=$libcamera
 case $GH0ST_GIT_REV in *.dirty) GH0ST_STAMP=$SOURCE_DATE_EPOCH.$GH0ST_GIT_REV ;; esac
 GH0ST_BASE_STAMP=$(changed '%ct' os/packages/gh0st-base os/repo/gh0st.sources \
-    os/repo/gh0st.pref os/repo/gh0st-archive-keyring.pgp)
+    os/repo/gh0st.pref os/repo/gh0st-archive-keyring.pgp os/lock.json)
 # The kernel set: our driver and its packages, the firmware pins its
 # Depends name exactly, and the M5 commit its drivers come from. Other
 # lock.json edits (a stock app) must not reinstall it.
@@ -71,9 +81,9 @@ GH0ST_WIFI_STAMP=$(max "$wifi" "$wifi_fw")
 export SOURCE_DATE_EPOCH GH0ST_GIT_REV GH0ST_STAMP GH0ST_BASE_STAMP GH0ST_PANEL_STAMP GH0ST_WIFI_STAMP
 
 envs=
-for v in SOURCE_DATE_EPOCH GH0ST_GIT_REV GH0ST_STAMP GH0ST_BASE_STAMP GH0ST_PANEL_STAMP GH0ST_WIFI_STAMP \
-    GH0ST_LOG TRACE REPO_PREV REPO_KEY REPO_KEEP REPO_DAYS REPO_MAX_MB \
-    STORE_PREV STORE_KEYRING STORE_ONLY SMOKE_CARD SMOKE_SECS; do
+for v in SOURCE_DATE_EPOCH GH0ST_GIT_REV GH0ST_STAMP GH0ST_BASE_STAMP GH0ST_LOCALES_STAMP GH0ST_PANEL_STAMP GH0ST_WIFI_STAMP \
+    GH0ST_LOG TRACE REPO_PREV REPO_KEY REPO_SIGNING_PASSPHRASE REPO_KEEP REPO_DAYS REPO_MAX_MB \
+    STORE_PREV STORE_KEYRING STORE_ONLY SMOKE_CARD SMOKE_SECS ZEROPAGE_FEED_PREVIOUS; do
     envs="$envs -e $v"
 done
 

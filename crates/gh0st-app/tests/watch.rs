@@ -128,3 +128,61 @@ fn raw_keys_bring_releases_and_esc_comes_from_fn_esc() {
         "Fn+Esc is the Esc key"
     );
 }
+
+#[cfg(target_os = "linux")]
+struct Priority {
+    fd: RawFd,
+    wakes: Rc<RefCell<usize>>,
+}
+
+#[cfg(target_os = "linux")]
+impl Page for Priority {
+    fn title(&self) -> &str {
+        "priority"
+    }
+    fn draw(&self, _: &mut Ui) {}
+    fn start(&mut self, cx: &mut Cx) {
+        cx.watch_priority(self.fd);
+    }
+    fn ready(&mut self, _: Watch, _: &mut Cx) {
+        *self.wakes.borrow_mut() += 1;
+    }
+}
+
+/// POLLPRI is Linux's: macOS's poll reports plain pipe data under it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_priority_watch_ignores_plain_data() {
+    let (r, w) = pipe();
+    let wakes = Rc::new(RefCell::new(0));
+    let mut d = Driver::new(Priority {
+        fd: r,
+        wakes: wakes.clone(),
+    });
+    // SAFETY: writes a static buffer to our pipe.
+    unsafe { libc::write(w, b"hello".as_ptr().cast(), 5) };
+    d.pump(30);
+    assert_eq!(*wakes.borrow(), 0);
+    // SAFETY: closes our own write end; the hangup still wakes the page.
+    unsafe { libc::close(w) };
+    d.pump(30);
+    assert!(*wakes.borrow() > 0);
+}
+
+/// mountinfo always reads as readable: a plain watch would spin.
+#[cfg(target_os = "linux")]
+#[test]
+fn mountinfo_under_a_priority_watch_is_quiet() {
+    use std::os::fd::IntoRawFd;
+    let fd = std::fs::File::open("/proc/self/mountinfo")
+        .unwrap()
+        .into_raw_fd();
+    let wakes = Rc::new(RefCell::new(0));
+    let mut d = Driver::new(Priority {
+        fd,
+        wakes: wakes.clone(),
+    });
+    d.pump(50);
+    // The first poll reports the table once; nothing after.
+    assert!(*wakes.borrow() <= 1, "{}", wakes.borrow());
+}

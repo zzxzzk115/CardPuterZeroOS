@@ -1,9 +1,18 @@
 # Updates
 
-A device updates from apt, without a reflash. Debian packages come from
-Debian. Ours, the Raspberry Pi set and the stock apps come from our signed
-repo on GitHub Pages. The device checks once a day and tells the user. It
-installs only when the user says so.
+ZeroPage checks Debian's configured update sources and installs only when
+the user confirms. The image keeps the Raspberry Pi firmware and camera
+packages at the tested versions. APT rejects the Gh0st OS archive, and
+Settings shows which sources are configured. The Store uses its own signed
+catalog and obtains app packages independently of the OS update source.
+
+ZeroPage can build an opt-in update snapshot with its own HTTPS path,
+archive key, `Origin: ZeroPage`, and scoped `Signed-By` entry. The image
+starts with Debian updates. The Updates app uses the ZeroPage snapshot
+when the owner installs its source and key. The [repository setup](../os/repo/README.md)
+covers signing, hosting and enabling it. Publish matched kernel, driver
+and firmware packages together and test installation on the older image
+before offering them to a device.
 
 The pictures come from `crates/gh0st-ui/examples/updates.rs`:
 
@@ -15,8 +24,8 @@ cargo run -p gh0st-ui --example updates   # writes mockups/updates
 
 - Check daily by default. Install only after the user confirms. There is no
   mode that installs on its own.
-- Two channels: stable, from version tags, and edge, from every push to dev,
-  the test builds.
+- The installed image starts with Debian updates. An owner can opt in to
+  the separately signed ZeroPage source.
 - The kernel set updates like any other package, but only with the battery
   above 50%.
 - Install and the update settings ask for the password, once per 5 minutes.
@@ -67,8 +76,7 @@ Only systemd runs them, as root.
    fails fails the check, unless every one that failed is a source someone
    else added (an app, the user): the check goes on without it, and the
    app says "Skipped www.kismetwireless.net, which failed". Ours and
-   Debian's are the `URIs` of `debian.sources`, `gh0st.sources` and
-   `gh0st-edge.sources`.
+   Debian's are the `URIs` of `debian.sources` and `zeropage.sources`.
 6. `apt-get -s upgrade --with-new-pkgs` lists what would change. One
    `apt-cache show` adds sizes and summaries.
 7. `apt-get -s autoremove` lists the unused packages (below).
@@ -304,9 +312,8 @@ image: Store apps depend on it.
   Pages: `os/repo/README.md`.
 - **The test build.** A push to dev also replaces one GitHub prerelease,
   `test-build`, with a flashable image of that commit (`.github/workflows/os.yml`).
-- **The image.** `gh0st-base` ships `os/repo/gh0st.sources`, the pin and
-  the key. A build without `os/repo/gh0st-archive-keyring.pgp` leaves the
-  source out, since a source apt can't check would fail every check.
+- **The ZeroPage image.** `gh0st-base` ships the Debian sources, the
+  ZeroPage pin policy, and the public key used by the Store catalog.
 
 ## Tested
 

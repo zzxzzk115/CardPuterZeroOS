@@ -54,9 +54,8 @@ fn the_root_switch_asks_the_helper() {
     }
     let mut d = Driver::new(Settings::new());
     d.jobs(2000).pump(200);
-    // Root: Wi-Fi, Hotspot, Network, Bluetooth, Display, Sound,
-    // Appearance, then Apps.
-    d.keys(&"x\n".repeat(7)).keys("enter").pump(200);
+    // Wi-Fi, Hotspot, Network, Bluetooth, Display, Sound, USB, Appearance, Apps.
+    d.keys(&"x\n".repeat(8)).keys("enter").pump(200);
     assert_eq!(d.title(), "Apps");
     d.keys("enter").pump(200);
     assert_eq!(d.title(), "Rooty");

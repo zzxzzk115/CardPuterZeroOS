@@ -1,19 +1,26 @@
 //! What the Store says, in one place.
 
 use gh0st_app::Tone;
+use gh0st_core::i18n::{tr, tr_arg, tr_args};
 use gh0st_core::store::{Flags, Outcome};
 use gh0st_core::update::size_text;
 
 /// Help's About section.
-pub const ABOUT: &str = "The apps and their list come from M5Stack. Gh0st \
+const ABOUT: &str = "The apps and their list come from M5Stack. Gh0st \
 signs a copy of the list so it arrives unchanged, but doesn't review the \
 apps. Each runs in its own sandbox, apart from your secrets and other apps. \
 An app's setup can run as root, and some apps ask for root as they run, \
 outside any sandbox: the Store asks before installing one that does. No \
 account, no device ID.";
 
+pub fn about() -> &'static str {
+    tr(ABOUT)
+}
+
 /// For a description the device can't draw.
-pub const NO_ENGLISH: &str = "M5's description of this app isn't in English yet.";
+pub fn unreadable_description() -> &'static str {
+    tr("This app description contains characters the device can't display.")
+}
 
 /// The risks an app's package brings, short, then what it uses.
 pub fn flags(f: Flags) -> (Vec<&'static str>, Vec<&'static str>) {
@@ -26,7 +33,7 @@ pub fn flags(f: Flags) -> (Vec<&'static str>, Vec<&'static str>) {
     ]
     .into_iter()
     .filter(|(b, _)| f.has(*b))
-    .map(|(_, w)| w)
+    .map(|(_, w)| tr(w))
     .collect();
     let uses = [
         (Flags::NETWORK, "network"),
@@ -38,7 +45,7 @@ pub fn flags(f: Flags) -> (Vec<&'static str>, Vec<&'static str>) {
     ]
     .into_iter()
     .filter(|(b, _)| f.has(*b))
-    .map(|(_, w)| w)
+    .map(|(_, w)| tr(w))
     .collect();
     (warn, uses)
 }
@@ -61,13 +68,13 @@ pub fn pills(f: Flags) -> Vec<(&'static str, Tone)> {
     ]
     .into_iter()
     .filter(|(b, _, _)| f.has(*b))
-    .map(|(_, w, t)| (w, t))
+    .map(|(_, w, t)| (tr(w), t))
     .collect()
 }
 
-/// A category's Lucide icon and its short name for a tile.
-pub fn category(name: &str) -> (&'static str, &str) {
-    match name {
+/// A known catalog category's icon and label. Future categories keep their catalog name.
+pub fn category(name: &str, compact: bool) -> (&'static str, &str) {
+    let (icon, label) = match name {
         "Games" => ("gamepad-2", "Games"),
         "Radio & Comms" => ("radio-tower", "Radio"),
         "Hardware & IoT" => ("cpu", "Hardware"),
@@ -80,8 +87,9 @@ pub fn category(name: &str) -> (&'static str, &str) {
         "Development" => ("code-xml", "Dev"),
         "Education" => ("graduation-cap", "Learn"),
         "Emulators" => ("joystick", "Emulators"),
-        other => ("package", other),
-    }
+        other => return ("package", other),
+    };
+    (icon, tr(if compact { label } else { name }))
 }
 
 /// The risks as a sentence, for the install question: "It runs setup as
@@ -94,12 +102,15 @@ pub fn risks(f: Flags) -> String {
     ]
     .into_iter()
     .filter(|(b, _)| f.has(*b))
-    .map(|(_, w)| w)
+    .map(|(_, w)| tr(w))
     .collect();
     match parts.as_slice() {
         [] => String::new(),
-        [one] => format!("It {one}."),
-        [rest @ .., last] => format!("It {} and {last}.", rest.join(", ")),
+        [one] => tr_arg("It {actions}.", "{actions}", one),
+        [rest @ .., last] => tr_args(
+            "It {actions} and {last}.",
+            &[("{actions}", &rest.join(tr(", "))), ("{last}", last)],
+        ),
     }
 }
 
@@ -109,18 +120,21 @@ pub fn adds(pkgs: &[String]) -> String {
     let list = match pkgs {
         [] => return String::new(),
         [one] => one.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+        [rest @ .., last] => tr_args(
+            "{items} and {last}",
+            &[("{items}", &rest.join(tr(", "))), ("{last}", last)],
+        ),
     };
-    format!("Also installs {list}, which it uses.")
+    tr_arg("Also installs {items}, which it uses.", "{items}", list)
 }
 
 /// The question for an app that asks for root as it runs: its title and
 /// line. Allow is stock's way; the other asks for the password each time.
 pub fn root_question(title: &str) -> (String, String) {
     (
-        format!("{title} needs root"),
-        "Allow it without your password, as on stock firmware? Settings > Apps can undo it."
-            .to_string(),
+        tr_arg("{title} needs root", "{title}", title),
+        tr("Allow it without your password, as on stock firmware? Settings > Apps can undo it.")
+            .into(),
     )
 }
 
@@ -129,25 +143,33 @@ pub fn uses(uses: &[&str]) -> String {
     if uses.is_empty() {
         String::new()
     } else {
-        format!("Uses {}", uses.join(", "))
+        tr_arg("Uses {items}", "{items}", uses.join(tr(", ")))
     }
 }
 
 /// A failed run, for a toast: what went wrong, in a few words.
 pub fn outcome(o: Outcome, op: &str, title: &str) -> String {
     match o {
-        Outcome::Offline => "No network: join Wi-Fi in Settings".into(),
-        Outcome::BadSignature => "The app list failed its signature check".into(),
-        Outcome::Stale => "The app list is out of date. Try again later".into(),
-        Outcome::Clock => "The clock is behind: set it in Settings".into(),
-        Outcome::Checksum => format!("{title} didn't match the list. Nothing changed"),
-        Outcome::Depends => format!("{title} needs a package Gh0st OS lacks"),
-        Outcome::Locked => "Another install is running. Try again soon".into(),
-        Outcome::Space => "Not enough space".into(),
-        Outcome::Battery => "Battery low: charge to install".into(),
-        _ if op == "refresh" => "Couldn't get the app list".into(),
-        _ if op == "remove" => format!("Couldn't remove {title}"),
-        _ => format!("Couldn't install {title}"),
+        Outcome::Offline => tr("No network: join Wi-Fi in Settings").into(),
+        Outcome::BadSignature => tr("The app list failed its signature check").into(),
+        Outcome::Stale => tr("The app list is out of date. Try again later").into(),
+        Outcome::Clock => tr("The clock is behind: set it in Settings").into(),
+        Outcome::Checksum => tr_arg(
+            "{title} didn't match the list. Nothing changed",
+            "{title}",
+            title,
+        ),
+        Outcome::Depends => tr_arg(
+            "{title} needs a package ZeroPage OS lacks",
+            "{title}",
+            title,
+        ),
+        Outcome::Locked => tr("Another install is running. Try again soon").into(),
+        Outcome::Space => tr("Not enough space").into(),
+        Outcome::Battery => tr("Battery low: charge to install").into(),
+        _ if op == "refresh" => tr("Couldn't get the app list").into(),
+        _ if op == "remove" => tr_arg("Couldn't remove {title}", "{title}", title),
+        _ => tr_arg("Couldn't install {title}", "{title}", title),
     }
 }
 
@@ -164,24 +186,24 @@ pub fn line(author: &str, version: &str, size: u64) -> String {
 
 pub fn apps(n: usize) -> String {
     match n {
-        1 => "1 app".into(),
-        n => format!("{n} apps"),
+        1 => tr("1 app").into(),
+        n => tr_arg("{count} apps", "{count}", n),
     }
 }
 
 pub fn updates(n: usize) -> String {
     match n {
-        1 => "1 app update".into(),
-        n => format!("{n} app updates"),
+        1 => tr("1 app update").into(),
+        n => tr_arg("{count} app updates", "{count}", n),
     }
 }
 
 /// How long ago the list was fetched: "today", "3 days ago".
 pub fn age(secs: u64) -> String {
     match secs / 86_400 {
-        0 => "today".into(),
-        1 => "yesterday".into(),
-        n => format!("{n} days ago"),
+        0 => tr("today").into(),
+        1 => tr("yesterday").into(),
+        n => tr_arg("{count} days ago", "{count}", n),
     }
 }
 

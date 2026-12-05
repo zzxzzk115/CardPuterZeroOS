@@ -1,0 +1,107 @@
+name: Publish ZeroPage Stable
+
+on:
+  workflow_dispatch:
+    inputs:
+      first_publish:
+        description: "Create the first Stable archive / 首次发布 Stable"
+        type: boolean
+        default: false
+
+concurrency:
+  group: apt-pages
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.repository == 'zzxzzk115/CardPuterZeroOS' && github.ref == 'refs/heads/zeropage'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/configure-pages@v5
+        id: pages
+      - name: Check archive configuration
+        env:
+          SIGNER: ${{ vars.ZEROPAGE_APT_FINGERPRINT }}
+          SIGNING_KEY: ${{ secrets.ZEROPAGE_APT_SIGNING_KEY }}
+          FIRST_PUBLISH: ${{ inputs.first_publish }}
+          PAGE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          [[ "$SIGNER" =~ ^[[:xdigit:]]{40}$ && -n "$SIGNING_KEY" ]] || {
+            echo "Configure the ZeroPage archive fingerprint and signing key. 请配置 ZeroPage 签名指纹和密钥。" >&2
+            exit 1
+          }
+          uri="${PAGE_URL%/}/apt"
+          [[ "$uri" == https://* ]]
+          if [[ "$FIRST_PUBLISH" == true ]]; then
+            status=$(curl --silent --show-error --max-time 20 --proto '=https' \
+              --output /dev/null --write-out '%{http_code}' "$uri/dists/stable/InRelease")
+            if [[ "$status" != 404 ]]; then
+              echo "First publish requires a missing archive. 已有更新源时请关闭首次发布选项。" >&2
+              exit 1
+            fi
+          fi
+          printf 'ZEROPAGE_APT_URL=%s\n' "$uri" >> "$GITHUB_ENV"
+      - name: Fetch and build ARM64 packages
+        run: |
+          python3 scripts/check-i18n.py
+          os/build.sh fetch
+          os/build.sh debs
+      - name: Sign the Stable archive
+        env:
+          SIGNER: ${{ vars.ZEROPAGE_APT_FINGERPRINT }}
+          REPO_KEY: ${{ secrets.ZEROPAGE_APT_SIGNING_KEY }}
+          REPO_SIGNING_PASSPHRASE: ${{ secrets.ZEROPAGE_APT_SIGNING_PASSPHRASE }}
+          FIRST_PUBLISH: ${{ inputs.first_publish }}
+        run: |
+          if [[ "$FIRST_PUBLISH" != true ]]; then
+            export ZEROPAGE_FEED_PREVIOUS="$ZEROPAGE_APT_URL"
+          fi
+          os/build.sh zeropage-feed stable "$ZEROPAGE_APT_URL" "$SIGNER"
+      - name: Stage the Pages artifact
+        run: |
+          shopt -s nullglob
+          snapshots=(os/out/zeropage-feed-stable-*)
+          [[ ${#snapshots[@]} == 1 && -s "${snapshots[0]}/apt/dists/stable/InRelease" ]]
+          mkdir -p "$RUNNER_TEMP/zeropage-pages"
+          mv "${snapshots[0]}/apt" "$RUNNER_TEMP/zeropage-pages/apt"
+          cp "${snapshots[0]}/setup/zeropage.sources" "$RUNNER_TEMP/zeropage-pages/apt/"
+          printf '<!doctype html><meta charset="utf-8"><title>ZeroPage OS</title><a href="apt/">ZeroPage OS APT</a>\n' \
+            > "$RUNNER_TEMP/zeropage-pages/index.html"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/zeropage-pages
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: os/repo/deploy-pages.sh
+          sparse-checkout-cone-mode: false
+      - name: Deploy the signed archive
+        id: deployment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash os/repo/deploy-pages.sh

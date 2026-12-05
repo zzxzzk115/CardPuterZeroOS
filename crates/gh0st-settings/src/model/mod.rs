@@ -17,10 +17,13 @@ use gh0st_app::{Chip, Key, Tone};
 pub enum PageId {
     Root,
     Wifi,
+    SavedWifi,
     Network,
     Bluetooth,
     Display,
     Sound,
+    /// USB drives and the built-in Ethernet chip's power.
+    Usb,
     Appearance,
     Apps,
     /// One app's settings, by `.desktop` file name.
@@ -30,6 +33,8 @@ pub enum PageId {
     TimeZone(Option<String>),
     /// A saved connection's settings, by profile name.
     Conn(String),
+    /// Share one saved Wi-Fi profile.
+    WifiQr(String),
     /// Boot, memory, CPU and identity settings that need the password.
     Advanced,
     /// The zram swap: size, compression and swappiness.
@@ -86,6 +91,7 @@ pub enum Setting {
     AppNetwork(String),
     AppCamera(String),
     AppMic(String),
+    AppBlockRootCompat(String),
     /// Input methods' bridges load into it.
     AppInput(String),
     /// Root without the password, for an app that runs as root.
@@ -111,10 +117,11 @@ pub enum Setting {
     DarkWifi,
     /// The built-in Ethernet chip may suspend.
     UsbPower,
+    /// The shell mounts a USB drive when it is plugged in.
+    DriveAutomount,
     /// The daily update check's timer.
     UpdateDaily,
     /// Stable or Edge.
-    UpdateChannel,
     /// Wi-Fi power saving, on the Wi-Fi page.
     WifiPowersave,
     Hotspot,
@@ -127,6 +134,8 @@ pub enum Setting {
 /// settings work this way, so the password comes after the pick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
+    Language,
+    PinyinScheme,
     GpuMem,
     CpuMode,
     Logs,
@@ -365,7 +374,7 @@ pub fn draw(c: &mut Canvas, t: &Theme, page: &Page, cur: Cursor, armed: Option<&
                 }
                 let mut row = row(t, it);
                 if armed == Some(&it.act) {
-                    row.trailing = Trailing::Alert("Press again");
+                    row.trailing = Trailing::Alert(gh0st_core::i18n::tr("Press again"));
                 }
                 widgets::list_row(c, t, r, &row, i == cur.selected);
             }
@@ -501,7 +510,7 @@ pub fn chips(
 /// Each page's icon in the top bar.
 pub fn icon(id: &PageId) -> &'static str {
     match id {
-        PageId::Wifi | PageId::Conn(_) => "wifi",
+        PageId::Wifi | PageId::SavedWifi | PageId::Conn(_) | PageId::WifiQr(_) => "wifi",
         PageId::Network => "network",
         PageId::Bluetooth => "bluetooth",
         PageId::Display => "sun",
@@ -533,11 +542,15 @@ pub fn sdk_dialog(d: &Dialog) -> gh0st_app::Dialog {
             secret: true,
             ..
         } => {
-            let d = gh0st_app::Dialog::password(title)
+            let joining = title.strip_prefix("Join “").and_then(|name| name.strip_suffix('”'));
+            let label = joining.map(|name| {
+                gh0st_core::i18n::tr_arg("Join “{name}”", "{name}", name)
+            });
+            let d = gh0st_app::Dialog::password(label.as_deref().unwrap_or(title))
                 .placeholder(placeholder)
                 .value(text);
             // A network asks to be joined; the rest just take a password.
-            if title.starts_with("Join") {
+            if joining.is_some() {
                 d.yes("join")
             } else {
                 d

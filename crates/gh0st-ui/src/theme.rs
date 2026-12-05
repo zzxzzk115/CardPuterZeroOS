@@ -1037,6 +1037,57 @@ fn intern(name: &str) -> &'static str {
     n
 }
 
+/// The HDMI desktop's bar and app menu, in TV pixels. Sized for 720p
+/// across a room: Inter 15, 16 px icons, rows a mouse can hit.
+pub struct TvMetrics {
+    pub bar_h: i32,
+    /// Inset at the bar's ends, and inside a button around its icon.
+    pub pad: i32,
+    /// Between buttons.
+    pub gap: i32,
+    pub radius: i32,
+    /// A window's button on the bar, at most and at least.
+    pub task_w: i32,
+    pub task_min: i32,
+    /// The accent line under the focused window's button.
+    pub mark_h: i32,
+    pub icon: i32,
+    /// An app's own picture on a menu row.
+    pub app_icon: i32,
+    pub menu_col_w: i32,
+    /// The app menu's column, and its submenu's: one width, whatever is in
+    /// them.
+    pub menu_w: i32,
+    pub menu_row: i32,
+    /// The menu's group labels.
+    pub menu_head: i32,
+    pub menu_pad: i32,
+    pub text: Font,
+    pub text_bold: Font,
+    /// Between the bar's groups: Apps, workspaces, windows, status.
+    pub section: i32,
+}
+
+pub const TV: TvMetrics = TvMetrics {
+    bar_h: 32,
+    pad: 8,
+    gap: 4,
+    radius: 3,
+    task_w: 220,
+    task_min: 96,
+    mark_h: 2,
+    icon: 16,
+    app_icon: 20,
+    menu_col_w: 240,
+    menu_w: 280,
+    menu_row: 30,
+    menu_head: 26,
+    menu_pad: 6,
+    text: &font::SANS_15,
+    text_bold: &font::SANS_15_BOLD,
+    section: 16,
+};
+
 /// 320x170: an 18 px bar on top, a 20 px action bar below, 132 px between:
 /// five 26 px rows. The grid inside that is 4x2 tiles of 74x61 with 4 px gaps
 /// and a 6/3 px margin.

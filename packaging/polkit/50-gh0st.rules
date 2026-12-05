@@ -18,7 +18,8 @@ polkit.addRule(function(action, subject) {
         // privacy settings also check the user's password. Making the user
         // and finishing setup run only for root during setup. files-worker,
         // Files' root mode, is no fixed job: the helper checks the password
-        // before it becomes a root worker for local files.
+        // before it becomes a root worker for local files. The drive verbs
+        // mount and eject USB drives only, checked by the helper.
         "org.gh0st.helper"
     ];
     if (allowed.indexOf(action.id) >= 0) {

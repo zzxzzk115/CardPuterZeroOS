@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+use gh0st_core::i18n::{tr, tr_arg, tr_args};
 use gh0st_dbus::bus::{self, err};
 use gh0st_dbus::{Message, Ty, Value};
 
@@ -1278,8 +1279,11 @@ impl Service {
         p.step = Step::Password;
         let reason = match reveal {
             // Showing a secret on screen takes the password, open or not.
-            Some(label) => format!("{} wants to show \u{201c}{label}\u{201d}", p.caller.label),
-            None => format!("{} wants the keyring", p.caller.label),
+            Some(label) => tr_args(
+                "{app} wants to show “{label}”",
+                &[("{app}", &p.caller.label), ("{label}", &label)],
+            ),
+            None => tr_arg("{app} wants the keyring", "{app}", &p.caller.label),
         };
         self.out.push(Out::Ask(Ask::Password {
             id,
@@ -1352,8 +1356,8 @@ impl Service {
             .filter_map(|(coll, n)| self.item(coll, *n).map(|i| i.label.clone()))
             .collect();
         let what = match (&self.prompts[&id].action, labels.as_slice()) {
-            (Action::Delete(_), _) => format!("delete {}", join_labels(&labels)),
-            (_, _) => format!("read {}", join_labels(&labels)),
+            (Action::Delete(_), _) => tr_arg("delete {items}", "{items}", join_labels(&labels)),
+            (_, _) => tr_arg("read {items}", "{items}", join_labels(&labels)),
         };
         if let Some(p) = self.prompts.get_mut(&id) {
             p.step = Step::Approve;
@@ -1416,7 +1420,7 @@ impl Service {
             self.complete(id, true, Value::str(""));
             return;
         }
-        let reason = format!("{} wants the keyring", p.caller.label);
+        let reason = tr_arg("{app} wants the keyring", "{app}", &p.caller.label);
         self.out.push(Out::Ask(Ask::Password {
             id,
             reason,
@@ -1617,9 +1621,12 @@ impl Service {
 
 fn join_labels(labels: &[String]) -> String {
     match labels {
-        [] => "a secret".into(),
+        [] => tr("a secret").into(),
         [one] => format!("\u{201c}{one}\u{201d}"),
-        [one, rest @ ..] => format!("\u{201c}{one}\u{201d} and {} more", rest.len()),
+        [one, rest @ ..] => tr_args(
+            "“{item}” and {count} more",
+            &[("{item}", one), ("{count}", &rest.len().to_string())],
+        ),
     }
 }
 

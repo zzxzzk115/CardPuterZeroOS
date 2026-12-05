@@ -190,7 +190,7 @@ impl Session {
         if s.engine.latched() {
             let end = widgets::pills(c, &t, well.x, y, system.latch_name(), Pill::Main);
             let r = Rect::new(end + t.m.gap * 2, y, well.right() - end, t.m.pill_h);
-            widgets::text_in(c, t.f.small, r, words::LATCHED, t.c.muted);
+            widgets::text_in(c, t.f.small, r, gh0st_core::i18n::tr(words::LATCHED), t.c.muted);
         }
         let hints = [
             Hint {
@@ -220,7 +220,7 @@ impl Session {
     fn draw_picker(&self, ui: &mut Ui, at: usize) {
         let digits = ["1", "2", "3", "4", "5"];
         let rows: Vec<Row> = (0..words::MODES.len())
-            .map(|i| Row::tag(words::MODES[i], digits[i], Tone::Info).icon(words::MODE_ICONS[i]))
+            .map(|i| Row::tag(gh0st_core::i18n::tr(words::MODES[i]), digits[i], Tone::Info).icon(words::MODE_ICONS[i]))
             .collect();
         let mut list = List::new();
         list.select(at);
@@ -330,7 +330,7 @@ impl Screen for Session {
     }
 
     fn context(&self) -> Option<&str> {
-        Some(words::MODES[self.mode])
+        Some(gh0st_core::i18n::tr(words::MODES[self.mode]))
     }
 
     fn about(&self) -> &str {

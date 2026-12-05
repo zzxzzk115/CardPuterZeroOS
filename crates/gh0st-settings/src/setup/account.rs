@@ -1,6 +1,8 @@
 //! The account: a name and a password, then the password again. Nothing is
 //! made here; Done makes the user with what this step kept.
 
+use gh0st_core::i18n::tr_arg;
+use gh0st_core::i18n::tr;
 use super::Shared;
 use gh0st_app::prelude::*;
 use gh0st_core::sysconf;
@@ -22,7 +24,7 @@ impl Account {
         let passwd = std::fs::read_to_string(super::path("/etc/passwd")).unwrap_or_default();
         let made = user_1000(&passwd);
         let form = match &made {
-            Some(name) => Form::new().password(&format!("Password for {name}, 4 or more")),
+            Some(name) => Form::new().password(&tr_arg("Password for {name}, 4 or more", "{name}", &name)),
             None => {
                 let name = a.borrow().name.clone();
                 Form::new()
@@ -104,7 +106,7 @@ fn user_1000(passwd: &str) -> Option<String> {
 
 impl Page for Account {
     fn title(&self) -> &str {
-        "Account"
+        tr("Account")
     }
 
     fn icon(&self) -> &str {
@@ -147,17 +149,19 @@ impl Page for Account {
         match (&self.again, &self.made) {
             (Some(again), _) => {
                 ui.form(again);
-                ui.note("You will need it for the lock screen, SSH and changes in Settings.");
+                ui.note(tr("You will need it for the lock screen, SSH and changes in Settings."));
             }
             (None, Some(name)) => {
-                ui.note(&format!(
-                    "{name} was made before the power went. Its password:"
+                ui.note(&tr_arg(
+                    "{name} was made before the power went. Its password:",
+                    "{name}",
+                    name,
                 ));
                 ui.form(&self.form);
             }
             (None, None) => {
                 ui.form(&self.form);
-                ui.note("The name is for SSH and the terminal.");
+                ui.note(tr("The name is for SSH and the terminal."));
             }
         }
     }

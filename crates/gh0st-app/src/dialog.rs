@@ -1,6 +1,7 @@
 //! Dialogs: a card over the page that takes every key until it closes.
 //! `Cx::ask` opens one; `Page::answer` hears how it ended.
 
+use gh0st_core::i18n::{tr, tr_arg};
 use gh0st_core::keys::{Key as RawKey, State, code};
 use gh0st_ui::font::Font;
 use gh0st_ui::widgets::{self, Hint};
@@ -337,7 +338,7 @@ impl Dialog {
             // With Enter in the row there is no room, and the red chip on 7
             // names the held answer.
             if let Some(word) = self.held_word().filter(|_| self.hold) {
-                let say = format!("hold 7 to {word}");
+                let say = tr_arg("hold 7 to {action}", "{action}", tr(word));
                 let sw = t.f.small.measure(&say);
                 let sr = Rect::new(body.right() - sw, y, sw, t.m.pill_h);
                 widgets::text_in(c, t.f.small, sr, &say, t.c.muted);
@@ -353,6 +354,14 @@ const MAX_LINES: usize = 3;
 /// Wraps `s` in `font` to `w`, at most `max` lines: the rest joins the last,
 /// which then elides.
 fn wrap(font: Font, s: &str, w: i32, max: usize) -> Vec<String> {
+    if gh0st_ui::font::has_cjk(s) {
+        let mut lines = font.wrap(s, w);
+        if max > 0 && lines.len() > max {
+            let tail = lines.split_off(max - 1).concat();
+            lines.push(tail);
+        }
+        return lines;
+    }
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in s.split(' ') {

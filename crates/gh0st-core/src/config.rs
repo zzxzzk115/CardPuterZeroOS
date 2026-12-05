@@ -58,7 +58,7 @@ pub const GRANTS: [&str; 5] = ["isolate", "network", "camera", "mic", "input"];
 
 /// A key that changes what runs, what locks, or what an app may reach.
 pub fn is_secure(k: &str) -> bool {
-    const KEYS: [&str; 7] = [
+    const KEYS: [&str; 8] = [
         key::LOCK_PASSWORD,
         key::LOCK_AFTER,
         key::TERMINAL,
@@ -66,6 +66,7 @@ pub fn is_secure(k: &str) -> bool {
         key::STORE_ROOT_ASKED,
         key::RECENT_REMEMBER,
         key::CLIPBOARD_KEEP,
+        key::DRIVE_AUTOMOUNT,
     ];
     KEYS.contains(&k)
         || k.strip_prefix("gh0st.app.")
@@ -130,6 +131,8 @@ pub mod key {
     /// Seconds before the screen goes dark, as stock stores it. 0 is never.
     pub const DARK_TIME: &str = "dark_time";
     pub const PALETTE: &str = "gh0st.palette";
+    pub const LANGUAGE: &str = "gh0st.language";
+    pub const PINYIN_SCHEME: &str = "gh0st.pinyin.scheme";
     /// `12h`, else 24-hour.
     pub const CLOCK: &str = "gh0st.clock";
     pub const ANIMATIONS: &str = "gh0st.animations";
@@ -157,6 +160,9 @@ pub mod key {
     /// The picture behind home and the lock: a built-in's name, `picture`
     /// for the user's own crop, or `off`.
     pub const WALLPAPER: &str = "gh0st.wallpaper";
+    /// The shell mounts a USB drive when it is plugged in. Off: nothing
+    /// mounts, and every app loses sight of new drives.
+    pub const DRIVE_AUTOMOUNT: &str = "gh0st.drives.automount";
 }
 
 /// The picture home and the lock show when none is set.
@@ -303,6 +309,10 @@ impl Config {
 
     pub fn sounds(&self) -> bool {
         self.get_bool(key::SOUNDS).unwrap_or(true)
+    }
+
+    pub fn drive_automount(&self) -> bool {
+        self.get_bool(key::DRIVE_AUTOMOUNT).unwrap_or(true)
     }
 
     pub fn dark_secs(&self) -> i64 {
@@ -793,6 +803,16 @@ mod tests {
         assert_eq!(c.get_int("brightness"), None);
     }
 
+    #[test]
+    fn drives_mount_on_insert_until_turned_off() {
+        let path = scratch("automount");
+        let mut c = Config::load(&path);
+        assert!(c.drive_automount());
+        c.set_bool(key::DRIVE_AUTOMOUNT, false);
+        c.save().unwrap();
+        assert!(!Config::load(&path).drive_automount());
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("gh0st-config-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -808,6 +828,7 @@ mod tests {
         assert!(is_secure("gh0st.app.zsynth_desktop.isolate"));
         assert!(is_secure("gh0st.app.zsynth_desktop.input"));
         assert!(!is_secure("gh0st.app.zsynth_desktop.background"));
+        assert!(is_secure(key::DRIVE_AUTOMOUNT));
         assert!(!is_secure(key::PALETTE));
         assert!(!is_secure("brightness"));
         assert_eq!(

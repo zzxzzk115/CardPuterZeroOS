@@ -1,6 +1,6 @@
 # App isolation
 
-Every app the shell starts runs in a sandbox of its own and in a cgroup of
+By default, an app the shell starts runs in a sandbox of its own and in a cgroup of
 its own. The app is asked for nothing, so Store apps, stock apps and apps
 installed by hand get it the same way ours do. The sandbox is bubblewrap
 (`bwrap`), the launcher Flatpak uses. `crates/gh0st-core/src/sandbox.rs`
@@ -14,7 +14,7 @@ builds its command; the shell runs it from `launch`.
 | Other processes | only its own: it can't trace, signal or read another app | all of UID 1000 |
 | Home | read-write, but start files, `~/bin`, `~/.local/bin`, user units, D-Bus, PipeWire and WirePlumber config, and our other apps' data are read-only | read-write |
 | Secrets | `~/.ssh`, `~/.gnupg` and the keyring's vault folder are empty; `~/.bash_history` can't be read | readable |
-| Runtime folder | only the session bus, PipeWire and pulse sockets | everything, systemd's private socket too |
+| Runtime folder | the session bus, PipeWire and pulse sockets, and the handheld shell's root request socket | everything, systemd's private socket too |
 | cgroups | `/sys/fs/cgroup` is empty: it can't leave its own | it can move |
 | setuid | sudo and pkexec raise nothing | they work |
 
@@ -64,12 +64,43 @@ reads those drop-ins at each launch (`sandbox::bridges`).
 - An app the user turned Isolation off for.
 - Files' root worker, while root mode is on: `gh0st-helper files-worker`
   starts it as root after the user's password (`files.md`, Root mode).
+- Desktop (`X-Gh0st-Sandbox=false`), and sway and swaybg under it. The
+  apps it opens on the TV run sandboxed, each in its own cgroup, with
+  only the Wayland socket from the runtime folder: not sway's IPC socket,
+  which runs any command (`desktop.md`). A device app on the TV gets a
+  virtual panel and keyboard bound over the device's own.
 
 The two automatic ones come from the app itself, so a hostile app can opt
 out. Settings > Apps shows why an app runs outside ("Built in" or "Runs as
 root").
 
 ## Root apps
+
+### Apps with no root declaration
+
+On the handheld launcher, interactive calls through the sandbox's
+`/usr/bin/sudo` can ask the launcher to restart the foreground app outside
+its sandbox once, still as the device user. The socket for that request
+carries no command or password. The launcher checks the calling process
+and the installed desktop entry, then offers **5 Restart once** or **Esc**. The
+compatibility launch can access the device user's files. The next normal
+launch returns to the sandbox.
+
+On the compatibility launch, a command that uses the sudo shim through
+`PATH` asks for the account password in the system prompt. The prompt
+shows the command from the verified sudo process. It refuses when it cannot
+display the full command. Esc denies the command. This path does not add
+the app to the passwordless list. Settings > Apps > the app >
+**Block root compatibility prompts** disables the restart offer. A network,
+camera or microphone restriction blocks the offer as well. Restart
+decisions are logged by the launcher.
+
+This detection covers common interactive sudo commands. Non-interactive
+calls, stdin passwords, other elevation utilities and ordinary permission
+errors do not open this prompt. An app that calls native sudo by its absolute
+path after the restart must use sudo's askpass mode to get the system prompt.
+
+### Apps that declare root
 
 An app that runs as root (the Store's `root` mark, or sudo in its
 `Exec`) calls sudo, and has no terminal to type a password into. On stock
@@ -245,9 +276,8 @@ needs the `gh0st-base` of its own build.
 - A bridge's folder is bound as it is at the app's start. If its service
   makes the folder again while the app runs, the app sees the old one
   until it starts again.
-- An app that asks for root at run time without saying so in its `Exec` or
-  its code fails in a sandbox. If it quits within 5 s, the shell points at
-  Settings > Apps.
+- An app that uses an undetected method of asking for root may fail in a
+  sandbox. If it quits within 5 s, the shell points at Settings > Apps.
 
 ## Tests
 

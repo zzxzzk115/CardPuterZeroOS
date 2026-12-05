@@ -6,6 +6,7 @@
 
 pub mod app;
 pub mod child;
+pub mod drives;
 pub mod engine;
 pub mod fake;
 pub mod model;

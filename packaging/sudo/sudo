@@ -8,6 +8,20 @@
 if [ -t 0 ]; then
     exec /usr/bin/sudo "$@"
 fi
+if [ "${GH0ST_ROOT_COMPAT:-}" = 1 ]; then
+    # A compatibility start carries no sudo timestamp into this request.
+    # Sudo still enforces the caller's original interactive options.
+    for a in "$@"; do
+        case $a in
+            -A | --askpass | -S | --stdin | -n | --non-interactive) exec /usr/bin/sudo -k "$@" ;;
+            --) break ;;
+            -*) ;;
+            *) break ;;
+        esac
+    done
+    /usr/bin/sudo -k -A "$@"
+    exit $?
+fi
 for a in "$@"; do
     case $a in
         # The app chose how sudo asks.

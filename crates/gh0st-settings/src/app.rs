@@ -3,6 +3,7 @@
 //! saves, so stock apps' keys survive. The shell reads the file again each
 //! time it takes the screen back, so home follows what changed here.
 
+use gh0st_core::i18n::tr_args;
 use crate::bluez::{Ask as BtAsk, Bluez, Event as BtEvent, Op};
 use crate::model::pages::{
     self, APP_ICONS, AppRow, DARK_TIMES, DARK_WIFI, LOCK_AFTERS, Logs, State as PageState,
@@ -19,6 +20,7 @@ use gh0st_core::apps::{self, Dirs, Layout};
 use gh0st_core::backlight::Backlight;
 use gh0st_core::config::{self, Config, key};
 use gh0st_core::hotspot;
+use gh0st_core::i18n::{tr, tr_arg};
 use gh0st_core::sysconf::{self, CpuMode, GpuMem};
 use gh0st_core::{desktop, rfkill, rt};
 use std::collections::HashMap;
@@ -38,6 +40,7 @@ const SINK: &str = "@DEFAULT_AUDIO_SINK@";
 enum Ask {
     Confirm(Command),
     WifiPassword(String),
+    SharePassword(String),
     HiddenName,
     HiddenPassword(String),
     PasswordCurrent,
@@ -51,8 +54,6 @@ enum Ask {
     BtConfirm,
     /// A Bluetooth device shows a code to type here.
     BtPasskey,
-    /// Switch to the edge channel, after reading what it means.
-    EdgeChannel,
     DeviceName,
     Swap,
     DateTime,
@@ -174,6 +175,8 @@ enum NetJob {
         keyring: bool,
     },
     ConnQuery,
+    ShareWifi(String),
+    VerifyShare(String),
     /// A profile change; reconnect after it when the profile is in use.
     ConnModify {
         name: String,
@@ -366,8 +369,10 @@ impl Settings {
 
     /// What Settings knows without asking a helper.
     fn fill_local(&mut self, cx: &mut Cx) {
-        let config = Config::load(&config::default_path());
+        let config = Config::load(cx.settings().config().path());
         let s = &mut self.state;
+        s.language = gh0st_core::i18n::Language::of(&config);
+        s.pinyin_scheme = gh0st_app::PinyinScheme::of(&config);
         s.brightness = self
             .backlight
             .as_ref()
@@ -392,6 +397,7 @@ impl Settings {
         s.animations = config.animations();
         s.clipboard_keep = config.get_bool(key::CLIPBOARD_KEEP).unwrap_or(false);
         s.recent_remember = config.get_bool(key::RECENT_REMEMBER).unwrap_or(true);
+        s.drive_automount = config.drive_automount();
         s.recent_count = std::env::var_os("HOME")
             .map(|h| {
                 gh0st_core::recent::list(std::path::Path::new(&h), gh0st_core::recent::KEEP).len()
@@ -424,6 +430,7 @@ impl Settings {
                     root: (apps::exempt(&a, root(&a)) == Some(apps::Exempt::Root)
                         && !a.entry.terminal)
                         .then(|| gh0st_core::rootapps::granted(a.id())),
+                    root_compat_blocked: apps::blocks_root_compat(&config, &a.file),
                     isolation: apps::isolation(&config, &a, root(&a)),
                     exempt: apps::exempt(&a, root(&a)),
                     input_methods: bridges && !a.ours && apps::exempt(&a, root(&a)).is_none(),
@@ -434,8 +441,8 @@ impl Settings {
                     background: apps::runs_behind(&config, &a.file, a.entry.background),
                     pinned: pins.contains(&a.file),
                     folder: apps::folder(&config, &a.file),
+                    name: a.display_name().to_owned(),
                     file: a.file,
-                    name: a.entry.name,
                     shown: a.shown,
                 })
                 .collect();
@@ -515,13 +522,31 @@ impl Settings {
         if let PageId::Conn(name) = &id {
             self.query_conn(cx, name);
         }
+        if let PageId::WifiQr(name) = &id {
+            self.state.wifi_qr = None;
+            let argv = [
+                "nmcli",
+                "-s",
+                "-t",
+                "-f",
+                "802-11-wireless.ssid,802-11-wireless.hidden,802-11-wireless-security.key-mgmt,802-11-wireless-security.psk",
+                "connection",
+                "show",
+                "id",
+                name,
+            ];
+            self.run(cx, NetJob::ShareWifi(name.clone()), &argv);
+        }
         if matches!(id, PageId::Hotspot | PageId::HotspotQr) {
             self.query_hotspot(cx);
         }
-        if id == PageId::NetInfo {
+        if matches!(id, PageId::NetInfo | PageId::SavedWifi) {
             self.query_net(cx, false);
         }
-        if matches!(id, PageId::System | PageId::Advanced | PageId::Swap) {
+        if matches!(
+            id,
+            PageId::System | PageId::Advanced | PageId::Swap | PageId::Usb
+        ) {
             self.query_advanced(cx);
         }
         if id == PageId::Country {
@@ -553,6 +578,16 @@ impl Settings {
             act = Act::Open(PageId::Choose(Choice::Palette));
         }
         match act {
+            Act::Open(PageId::WifiQr(name)) => self.ask(
+                Dialog::Text {
+                    title: "Share Wi-Fi".into(),
+                    placeholder: "Your password",
+                    text: String::new(),
+                    masked: true,
+                    secret: true,
+                },
+                Ask::SharePassword(name),
+            ),
             Act::Open(id) => self.open(id, cx),
             Act::Set(s) => match value {
                 Value::Toggle(_) => self.apply(&s, 0, cx),
@@ -654,6 +689,10 @@ impl Settings {
                 cx.settings()
                     .set_bool(key::CLIPBOARD_KEEP, !self.state.clipboard_keep);
             }
+            Setting::DriveAutomount => {
+                cx.settings()
+                    .set_bool(key::DRIVE_AUTOMOUNT, !self.state.drive_automount);
+            }
             Setting::RecentRemember => {
                 cx.settings()
                     .set_bool(key::RECENT_REMEMBER, !self.state.recent_remember);
@@ -723,6 +762,10 @@ impl Settings {
                     done,
                 );
             }
+            Setting::AppBlockRootCompat(file) => {
+                let blocked = self.app(file).is_some_and(|a| a.root_compat_blocked);
+                cx.settings().set_bool(&apps::app_key(file, "root_compat_blocked"), !blocked);
+            }
             Setting::AppInput(file) => {
                 let on = !self.app(file).is_some_and(|a| a.isolation.grants.input);
                 cx.settings().set_bool(&apps::app_key(file, "input"), on);
@@ -735,10 +778,10 @@ impl Settings {
             Setting::AppPinned(file) => {
                 let name = self.app(file).map(|a| a.name.clone()).unwrap_or_default();
                 match apps::toggle_pin(file) {
-                    Ok((_, true)) => cx.toast(&format!("Pinned {name}")),
-                    Ok((_, false)) => cx.toast(&format!("Unpinned {name}")),
+                    Ok((_, true)) => cx.toast(&tr_arg("Pinned {name}", "{name}", &name)),
+                    Ok((_, false)) => cx.toast(&tr_arg("Unpinned {name}", "{name}", &name)),
                     Err(e) => {
-                        cx.toast_tone(Tone::Critical, &format!("Couldn't save the pins: {e}"))
+                        cx.toast_tone(Tone::Critical, &tr_arg("Couldn't save the pins: {e}", "{e}", &e))
                     }
                 }
             }
@@ -781,12 +824,29 @@ impl Settings {
     fn choose(&mut self, cx: &mut Cx, c: Choice, word: &str) {
         let s = &self.state;
         let call = match c {
+            Choice::Language => {
+                if let Some(language) = gh0st_core::i18n::Language::from_code(word) {
+                    cx.settings().set_str(key::LANGUAGE, language.code());
+                }
+                self.refresh(cx);
+                return;
+            }
+            Choice::PinyinScheme => {
+                if let Some(scheme) = gh0st_app::PinyinScheme::from_code(word) {
+                    cx.settings().set_str(key::PINYIN_SCHEME, scheme.code());
+                    if cx.settings().get_str(key::PINYIN_SCHEME) != Some(scheme.code()) {
+                        cx.toast("Couldn't save Pinyin scheme");
+                    }
+                }
+                self.refresh(cx);
+                return;
+            }
             Choice::GpuMem => {
                 if word.parse().ok().map(GpuMem::Set) == Some(s.gpu_mem) {
                     return;
                 }
                 let mut call =
-                    HelperCall::new(&["gpu-mem", word], format!("GPU memory: {word} MB"));
+                    HelperCall::new(&["gpu-mem", word], tr_arg("GPU memory: {size} MB", "{size}", word));
                 call.restart = true;
                 call
             }
@@ -797,7 +857,7 @@ impl Settings {
                 if CpuMode::from_governor(&s.governor) == Some(m) {
                     return;
                 }
-                HelperCall::new(&["cpu", word], format!("CPU mode: {}", m.label()))
+                HelperCall::new(&["cpu", word], tr_arg("CPU mode: {mode}", "{mode}", tr(m.label())))
             }
             Choice::Logs => {
                 let Some(l) = Logs::ALL.into_iter().find(|l| l.verb() == word) else {
@@ -806,7 +866,7 @@ impl Settings {
                 if l == s.logs {
                     return;
                 }
-                HelperCall::new(&["logs", word], format!("Logs: {}", l.label()))
+                HelperCall::new(&["logs", word], tr_arg("Logs: {mode}", "{mode}", gh0st_core::i18n::tr(l.label())))
             }
             Choice::Compression => {
                 let now = s.swap_comp.as_deref().or(s.swap_comp_running.as_deref());
@@ -814,7 +874,7 @@ impl Settings {
                     return;
                 }
                 let mut call =
-                    HelperCall::new(&["swap-comp", word], format!("Compression: {word}"));
+                    HelperCall::new(&["swap-comp", word], tr_arg("Compression: {word}", "{word}", &word));
                 call.restart = true;
                 call
             }
@@ -822,7 +882,7 @@ impl Settings {
                 if word.parse().ok() == s.swappiness {
                     return;
                 }
-                HelperCall::new(&["swappiness", word], format!("Swappiness: {word}"))
+                HelperCall::new(&["swappiness", word], tr_arg("Swappiness: {word}", "{word}", &word))
             }
             // Not gated: the SDK follows the key and redraws in it.
             Choice::Palette => {
@@ -1003,21 +1063,6 @@ impl Settings {
                 };
                 self.helper(cx, &["update-auto", arg], done);
             }
-            Setting::UpdateChannel => {
-                if self.state.updates.channel == "edge" {
-                    self.helper(cx, &["update-channel", "stable"], "Stable channel");
-                } else {
-                    self.ask(
-                        Dialog::Confirm {
-                            title: "Switch to Edge?".into(),
-                            line: "Edge gets every test build. Things may break.".into(),
-                            yes: "switch",
-                            no: "cancel",
-                        },
-                        Ask::EdgeChannel,
-                    );
-                }
-            }
             Setting::WifiPowersave => {
                 let (arg, done) = match self.state.nm.wifi_powersave {
                     true => ("off", "Power saving off"),
@@ -1046,7 +1091,7 @@ impl Settings {
                 let all = hotspot::Security::ALL;
                 let now = all.iter().position(|s| *s == self.state.hotspot.security);
                 let next = all[cycle(now.unwrap_or(0), d, all.len())];
-                let done = format!("Security: {}", next.label());
+                let done = tr_arg("Security: {mode}", "{mode}", gh0st_core::i18n::tr(next.label()));
                 self.helper(cx, &["hotspot", "security", next.verb()], &done);
             }
             _ => cx.toast("Not available yet"),
@@ -1229,8 +1274,10 @@ impl Settings {
                         .iter()
                         .find(|(c, _)| *c == cc)
                         .map_or_else(|| cc.clone(), |(_, n)| n.clone());
-                    let mut call =
-                        HelperCall::new(&["regdom", &cc], format!("Wi-Fi country: {name}"));
+                    let mut call = HelperCall::new(
+                        &["regdom", &cc],
+                        tr_arg("Wi-Fi country: {name}", "{name}", gh0st_core::i18n::territory_name(&cc, &name)),
+                    );
                     // Setup goes on; the country applies from the next boot.
                     call.restart = self.embed.is_none();
                     self.helper_call(cx, call);
@@ -1257,7 +1304,7 @@ impl Settings {
                     .unwrap_or_default();
                 self.ask(
                     Dialog::Text {
-                        title: format!("Folder for {name}"),
+                        title: tr_arg("Folder for {name}", "{name}", &name),
                         placeholder: "Name, empty for none",
                         text: folder,
                         masked: false,
@@ -1356,7 +1403,16 @@ impl Settings {
                 _ => self.reject(cx, "Six digits", Ask::BtPasskey, &text),
             },
             Ask::Confirm(_) => {}
-            Ask::EdgeChannel => self.helper(cx, &["update-channel", "edge"], "Edge: every build"),
+            Ask::SharePassword(name) => {
+                let mut input = format!("{text}\n");
+                self.run_with(
+                    cx,
+                    NetJob::VerifyShare(name),
+                    &["pkexec", HELPER, "verify-password"],
+                    input.as_bytes(),
+                );
+                wipe(&mut input);
+            }
             Ask::WifiPassword(ssid) => {
                 let argv = [
                     "nmcli", "--wait", "45", "--ask", "device", "wifi", "connect", &ssid,
@@ -1365,7 +1421,7 @@ impl Settings {
             }
             Ask::HiddenName if !text.is_empty() => self.ask(
                 Dialog::Text {
-                    title: format!("Join \u{201c}{text}\u{201d}"),
+                    title: tr_arg("Join “{ssid}”", "{ssid}", &text),
                     placeholder: "Password, empty if open",
                     text: String::new(),
                     masked: true,
@@ -1447,7 +1503,7 @@ impl Settings {
                     cx.toast("On home, in no folder");
                 } else {
                     cx.settings().set_str(&key, name);
-                    cx.toast(&format!("In {name} on home"));
+                    cx.toast(&tr_arg("In {name} on home", "{name}", &name));
                 }
                 self.refresh(cx);
             }
@@ -1461,7 +1517,7 @@ impl Settings {
                         &name,
                     );
                 } else if name != self.state.hostname {
-                    let done = format!("Device name: {name}");
+                    let done = tr_arg("Device name: {name}", "{name}", &name);
                     self.helper(cx, &["hostname", &name], &done);
                 }
             }
@@ -1470,7 +1526,7 @@ impl Settings {
                 Some(list) if list == self.state.nm.dns => {}
                 Some(list) => self.set_dns(cx, &list),
                 None => {
-                    let why = format!("Up to {} IP addresses", sysconf::DNS_MAX);
+                    let why = tr_arg("Up to {n} IP addresses", "{n}", sysconf::DNS_MAX);
                     self.reject(cx, &why, Ask::Dns, &text);
                 }
             },
@@ -1480,7 +1536,7 @@ impl Settings {
                     let name = name.to_string();
                     self.reject(cx, why, Ask::HotspotName, &name);
                 } else if self.state.hotspot.name.as_deref() != Some(name) {
-                    let done = format!("Name: {name}");
+                    let done = tr_arg("Name: {name}", "{name}", &name);
                     self.helper(cx, &["hotspot", "name", name], &done);
                 }
             }
@@ -1521,7 +1577,7 @@ impl Settings {
             .ok()
             .filter(|&n| n <= max && text.bytes().all(|b| b.is_ascii_digit()));
         let Some(mb) = mb else {
-            return self.reject(cx, &format!("0 to {max} MB"), Ask::Swap, text);
+            return self.reject(cx, &tr_arg("0 to {max} MB", "{max}", max), Ask::Swap, text);
         };
         if Some(mb) == self.state.swap_shown() {
             return;
@@ -1529,7 +1585,7 @@ impl Settings {
         let done = if mb == 0 {
             "Swap: off".to_string()
         } else {
-            format!("Swap: {mb} MB")
+            tr_arg("Swap: {mb} MB", "{mb}", &mb)
         };
         let mut call = HelperCall::new(&["swap", &mb.to_string()], done);
         call.restart = true;
@@ -1686,7 +1742,7 @@ impl Settings {
                     return true;
                 };
                 if !self.state.profiles.contains(ssid) {
-                    cx.toast(&format!("{ssid} is not saved"));
+                    cx.toast(&tr_arg("{name} is not saved", "{name}", &ssid));
                 } else if self.pressed_again(&act) {
                     self.forget(cx, ssid);
                 }
@@ -1706,7 +1762,7 @@ impl Settings {
                     };
                     // The chip holds first, and is off on a device not paired.
                     if !d.paired {
-                        cx.toast(&format!("{} is not paired", d.label()));
+                        cx.toast(&tr_arg("{device} is not paired", "{device}", d.label()));
                     } else if self.bt.as_mut().is_some_and(|b| b.forget(mac)) {
                         self.bt_sync();
                         self.refresh(cx);
@@ -1947,10 +2003,10 @@ impl Settings {
                     err: None,
                 } => {
                     cx.toast(&match op {
-                        Op::Pair => format!("Paired with {name}"),
-                        Op::Connect => format!("Connected to {name}"),
-                        Op::Disconnect => format!("Disconnected {name}"),
-                        Op::Forget => format!("Forgot {name}"),
+                        Op::Pair => tr_arg("Paired with {name}", "{name}", &name),
+                        Op::Connect => tr_arg("Connected to {name}", "{name}", &name),
+                        Op::Disconnect => tr_arg("Disconnected {name}", "{name}", &name),
+                        Op::Forget => tr_arg("Forgot {name}", "{name}", &name),
                     });
                     // A speaker come or gone changes where sound plays.
                     self.query_volume(cx);
@@ -1963,8 +2019,8 @@ impl Settings {
                     ask: BtAsk::Confirm(code),
                 } => self.ask(
                     Dialog::Confirm {
-                        title: format!("Pair with {name}?"),
-                        line: format!("If it shows {code:06}, pair."),
+                        title: tr_arg("Pair with {name}?", "{name}", &name),
+                        line: tr_arg("If it shows {code}, pair.", "{code}", format_args!("{code:06}")),
                         yes: "pair",
                         no: "cancel",
                     },
@@ -1975,7 +2031,7 @@ impl Settings {
                     ask: BtAsk::Enter,
                 } => self.ask(
                     Dialog::Text {
-                        title: format!("Code on {name}"),
+                        title: tr_arg("Code on {name}", "{name}", &name),
                         placeholder: "Six digits",
                         text: String::new(),
                         masked: false,
@@ -1987,7 +2043,7 @@ impl Settings {
                     name,
                     ask: BtAsk::Show(code),
                 } => {
-                    cx.toast(&format!("Type {code:06} on {name}, then Enter"));
+                    cx.toast(&tr_args("Type {code} on {name}, then Enter", &[("{code}", &format!("{code:06}")), ("{name}", &name)]));
                 }
                 BtEvent::AskEnded => cx.toast("Pairing stopped"),
                 BtEvent::PowerFailed(_) => fail(cx, "Bluetooth didn't turn on"),
@@ -2061,7 +2117,7 @@ impl Settings {
         } else {
             let ok = b.pair(&path);
             if ok {
-                cx.toast(&format!("Keep {} in pairing mode", d.label()));
+                cx.toast(&tr_arg("Keep {name} in pairing mode", "{name}", d.label()));
             }
             ok
         };
@@ -2173,7 +2229,7 @@ impl Settings {
             return;
         };
         if n.active {
-            cx.toast(&format!("Connected to {ssid}"));
+            cx.toast(&tr_arg("Connected to {name}", "{name}", &ssid));
         } else if n.known {
             let argv = ["nmcli", "--wait", "30", "connection", "up", "id", &ssid];
             self.connect(cx, &ssid, &argv, true, None);
@@ -2182,7 +2238,7 @@ impl Settings {
         } else if n.secure {
             self.ask(
                 Dialog::Text {
-                    title: format!("Join \u{201c}{ssid}\u{201d}"),
+                    title: tr_arg("Join “{ssid}”", "{ssid}", &ssid),
                     placeholder: "Password",
                     text: String::new(),
                     masked: true,
@@ -2224,10 +2280,21 @@ impl Settings {
         self.refresh(cx);
     }
 
-    fn job_done(&mut self, kind: NetJob, out: String, code: Option<i32>, cx: &mut Cx) {
+    fn job_done(&mut self, kind: NetJob, mut out: String, code: Option<i32>, cx: &mut Cx) {
         let ok = code == Some(0);
+        let share_wifi_job = matches!(&kind, NetJob::ShareWifi(_));
         let (mut requery, mut rescan) = (false, false);
         match &kind {
+            NetJob::VerifyShare(name) => {
+                if self.top().0 == PageId::Conn(name.clone()) {
+                    match helper::outcome(code, &out) {
+                        Outcome::Done => self.open(PageId::WifiQr(name.clone()), cx),
+                        Outcome::Ask(_) => cx.toast("Wrong password"),
+                        Outcome::Locked(_) => cx.toast("Too many attempts. Try again later"),
+                        Outcome::Failed(_) => cx.toast("Could not check password"),
+                    }
+                }
+            }
             NetJob::Wallpaper => {
                 if ok {
                     cx.settings()
@@ -2243,7 +2310,7 @@ impl Settings {
                 gave_password,
             } => {
                 if ok {
-                    cx.toast(&format!("Connected to {ssid}"));
+                    cx.toast(&tr_arg("Connected to {name}", "{name}", &ssid));
                     if self.embed.is_some() && self.stack.len() == 1 {
                         self.finish(cx);
                     }
@@ -2263,7 +2330,7 @@ impl Settings {
                     cx,
                     ok,
                     &if ok {
-                        format!("Forgot {ssid}")
+                        tr_arg("Forgot {name}", "{name}", &ssid)
                     } else {
                         net::failure(&out, false)
                     },
@@ -2330,9 +2397,6 @@ impl Settings {
                         match call.args.first().map(String::as_str) {
                             Some("ssh") => self.state.ssh = arg_on,
                             Some("update-auto") => self.state.update_daily = Some(arg_on),
-                            Some("update-channel") => {
-                                self.state.updates.channel = call.args[1].clone();
-                            }
                             _ => {}
                         }
                         cx.toast(&call.done);
@@ -2346,7 +2410,7 @@ impl Settings {
                     Outcome::Ask(title) => self.ask_password(cx, call.clone(), title),
                     Outcome::Locked(secs) => {
                         self.finish_pending = false;
-                        cx.toast_tone(Tone::Warning, &format!("Too many tries. Wait {secs} s"));
+                        cx.toast_tone(Tone::Warning, &tr_arg("Too many tries. Wait {secs} s", "{secs}", &secs));
                     }
                     Outcome::Failed(why) => {
                         self.finish_pending = false;
@@ -2377,7 +2441,7 @@ impl Settings {
                     cx,
                     ok,
                     &if ok {
-                        format!("{name} is up")
+                        tr_arg("Connected to {name}", "{name}", &name)
                     } else {
                         net::failure(&out, false)
                     },
@@ -2390,7 +2454,7 @@ impl Settings {
                     cx,
                     ok,
                     &if ok {
-                        format!("Forgot {name}")
+                        tr_arg("Forgot {name}", "{name}", &name)
                     } else {
                         net::failure(&out, false)
                     },
@@ -2439,6 +2503,18 @@ impl Settings {
                 }
             }
             NetJob::ConnQuery if ok => st.conn = Some(net::parse_conn(&out)),
+            NetJob::ShareWifi(name)
+                if self
+                    .stack
+                    .last()
+                    .is_some_and(|(p, _)| matches!(p, PageId::WifiQr(open) if open == &name)) =>
+            {
+                st.wifi_qr = Some(if ok {
+                    net::share_wifi(&out)
+                } else {
+                    Err("Could not read network settings".into())
+                });
+            }
             NetJob::Profiles if ok => {
                 st.conns = net::parse_conns(&out);
                 st.profiles = net::parse_profiles(&out);
@@ -2499,6 +2575,9 @@ impl Settings {
             }
             _ => {}
         }
+        if share_wifi_job {
+            wipe(&mut out);
+        }
         // Skip pressed while this ran: the step is closing, so don't start
         // jobs it would only kill.
         self.net_catch_up(cx);
@@ -2536,6 +2615,11 @@ impl Page for Settings {
     }
 
     fn front(&mut self, front: bool, cx: &mut Cx) {
+        if !front && matches!(self.top().0, PageId::WifiQr(_)) {
+            self.state.wifi_qr = None;
+            self.stack.pop();
+            self.refresh(cx);
+        }
         if front {
             self.net_catch_up(cx);
         }
@@ -2552,8 +2636,8 @@ impl Page for Settings {
         // One SDK page holds Settings' own stack: name the app above the
         // first page, as the SDK would. The country list says how to jump.
         match self.top().0 {
-            PageId::Country => Some("type to find"),
-            _ => (self.stack.len() > 1).then_some("Settings"),
+            PageId::Country => Some(tr("type to find")),
+            _ => (self.stack.len() > 1).then_some(tr("Settings")),
         }
     }
 
@@ -2595,6 +2679,10 @@ impl Page for Settings {
     /// The Country page types into its search: letters and digits too.
     fn typing(&self) -> bool {
         self.top().0 == PageId::Country
+    }
+
+    fn pinyin_input(&self) -> bool {
+        self.typing()
     }
 
     fn bars(&self) -> Bars {
@@ -2692,6 +2780,31 @@ impl Page for Settings {
         self.flush(cx);
     }
 
+    fn click(&mut self, from: (i32, i32), to: (i32, i32), cx: &mut Cx) {
+        let Body::List(items) = &self.view.body else {
+            return;
+        };
+        let (mut area, count) = model::rows(cx.theme());
+        let h = cx.theme().m.row_h;
+        area.w -= cx.theme().m.scrollbar_w;
+        area.h = h * count as i32;
+        let row = |(x, y)| area.contains(x, y).then(|| (y - area.y) as usize / h as usize);
+        let Some(index) = row(from).filter(|&i| row(to) == Some(i))
+            .map(|i| self.top().1.top + i)
+            .filter(|&i| i < items.len())
+        else {
+            return;
+        };
+        if index == 0 && self.embed.is_some() && self.top().0 == PageId::Wifi {
+            return;
+        }
+        if self.top().1.selected != index {
+            self.armed = None;
+        }
+        self.cursor_mut().selected = index;
+        self.key(Key::Enter, cx);
+    }
+
     /// Esc goes up a page. On the first page it leaves the app, like any
     /// other.
     fn back(&mut self, cx: &mut Cx) -> bool {
@@ -2711,6 +2824,9 @@ impl Page for Settings {
             return false;
         }
         if self.stack.len() > 1 {
+            if matches!(self.top().0, PageId::WifiQr(_)) {
+                self.state.wifi_qr = None;
+            }
             if self.stack.pop().is_some_and(|(p, _)| p == PageId::Country) {
                 self.leave_search();
             }
@@ -2998,10 +3114,10 @@ fn wipe(s: &mut String) {
 
 /// Readouts for About, from procfs and sysfs.
 fn about() -> Vec<(String, String)> {
-    let mut out = vec![(
-        "Version".to_string(),
-        format!("Gh0st OS {}", system::version()),
-    )];
+    let mut out = vec![
+        ("Edition".into(), gh0st_core::OS_NAME.into()),
+        ("Version".into(), format!("{} {}", gh0st_core::OS_NAME, system::version())),
+    ];
     if let Some(b) = system::build() {
         out.push(("Build".into(), b.into()));
     }
@@ -3017,10 +3133,18 @@ fn about() -> Vec<(String, String)> {
         out.push(("Kernel".into(), k));
     }
     if let Some((used, total)) = system::memory() {
-        out.push(("Memory".into(), format!("{used} MB of {total} MB used")));
+        let value = tr_args(
+            "{used} MB of {total} MB used",
+            &[("{used}", &used.to_string()), ("{total}", &total.to_string())],
+        );
+        out.push(("Memory".into(), value));
     }
-    let used =
-        |(used, total): (u64, u64)| format!("{} of {} used", size(used << 20), size(total << 20));
+    let used = |(used, total): (u64, u64)| {
+        tr_args(
+            "{used} of {total} used",
+            &[("{used}", &size(used << 20)), ("{total}", &size(total << 20))],
+        )
+    };
     let root = Path::new("/");
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -3039,16 +3163,23 @@ fn about() -> Vec<(String, String)> {
         }
     }
     if let Some(b) = system::battery() {
-        let charging = if b.charging { ", charging" } else { "" };
-        out.push(("Battery".into(), format!("{}%{charging}", b.percent)));
+        let battery = if b.charging {
+            tr_arg("{percent}%, charging", "{percent}", b.percent)
+        } else {
+            format!("{}%", b.percent)
+        };
+        out.push(("Battery".into(), battery));
     }
     if let Some(up) =
         read("/proc/uptime").and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
     {
         let mins = up as u64 / 60;
         let text = match mins / 60 {
-            0 => format!("{mins} min"),
-            h => format!("{h} h {} min", mins % 60),
+            0 => tr_arg("{minutes} min", "{minutes}", mins),
+            h => tr_args(
+                "{hours} h {minutes} min",
+                &[("{hours}", &h.to_string()), ("{minutes}", &(mins % 60).to_string())],
+            ),
         };
         out.push(("Uptime".into(), text));
     }
@@ -3101,7 +3232,7 @@ fn default_rows(config: &gh0st_core::config::Config) -> Vec<crate::model::pages:
                 icon: c.icon,
                 app: c
                     .default(&apps, &list)
-                    .map(|a| a.entry.name.clone())
+                    .map(|a| a.display_name().to_owned())
                     .unwrap_or_default(),
                 picked: c.picked(&list),
                 choices: c
@@ -3109,7 +3240,7 @@ fn default_rows(config: &gh0st_core::config::Config) -> Vec<crate::model::pages:
                     .into_iter()
                     .map(|a| {
                         let here = now.as_deref() == Some(a.file.as_str());
-                        (a.file.clone(), a.entry.name.clone(), here)
+                        (a.file.clone(), a.display_name().to_owned(), here)
                     })
                     .collect(),
             }

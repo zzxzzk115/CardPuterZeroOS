@@ -3,6 +3,8 @@
 //! It watches the engine's files with inotify and draws only when they
 //! change; the one timer moves a progress segment while it is on screen.
 
+use gh0st_core::i18n::{tr_arg, tr_args};
+use gh0st_core::i18n::tr;
 use crate::packages::Packages;
 use crate::words;
 use gh0st_app::gfx::Rect;
@@ -177,16 +179,16 @@ impl Updates {
         if let Some(pct) = self.kernel_short() {
             cx.toast_tone(
                 Tone::Warning,
-                &format!("Kernel update needs over {KERNEL_BATTERY}%, at {pct}%"),
+                &tr_args("Kernel update needs over {required}%, at {current}%", &[("{required}", &KERNEL_BATTERY.to_string()), ("{current}", &pct.to_string())]),
             );
             return;
         }
         let st = &self.state;
-        let title = format!("Install {}?", words::updates(st.packages.len()));
-        let mut line = format!("{} to download.", update::size_text(st.download()));
+        let title = tr_arg("Install {updates}?", "{updates}", words::updates(st.packages.len()));
+        let mut line = tr_arg("{size} to download.", "{size}", update::size_text(st.download()));
         match st.needs() {
-            Restart::Device => line.push_str(" The device restarts at the end."),
-            Restart::Shell => line.push_str(" Gh0st restarts at the end."),
+            Restart::Device => line.push_str(tr(" The device restarts at the end.")),
+            Restart::Shell => line.push_str(tr(" ZeroPage OS restarts at the end.")),
             Restart::None => {}
         }
         cx.ask(ASK_INSTALL, Dialog::confirm(&title, &line).yes("install"));
@@ -198,11 +200,12 @@ impl Updates {
         if u.is_empty() || self.busy() {
             return;
         }
-        let title = format!("Remove {}?", words::unused(u.len()));
-        let line = format!(
-            "{}. Nothing needs them now. Frees {}.",
-            words::names(&u.iter().map(|p| p.name.as_str()).collect::<Vec<_>>()),
-            update::size_text(self.state.frees())
+        let title = tr_arg("Remove {packages}?", "{packages}", words::unused(u.len()));
+        let names = words::names(&u.iter().map(|p| p.name.as_str()).collect::<Vec<_>>());
+        let size = update::size_text(self.state.frees());
+        let line = tr_args(
+            "{names}. Nothing needs them now. Frees {size}.",
+            &[("{names}", &names), ("{size}", &size)],
         );
         cx.ask(ASK_UNUSED, Dialog::confirm(&title, &line).yes("remove"));
     }
@@ -307,7 +310,7 @@ impl Updates {
         // Lines under the groups: what waits, and what goes.
         let mut notes = Vec::new();
         if st.held > 0 {
-            notes.push(format!("{} more wait for the rest of their set", st.held));
+            notes.push(tr_arg("{count} more wait for the rest of their set", "{count}", st.held));
         }
         if let Some(note) = words::skipped(st) {
             notes.push(note);
@@ -365,23 +368,29 @@ impl Updates {
             (false, _) => "Checking for updates".to_string(),
             (true, Phase::Lists) => "Checking before installing".to_string(),
             (true, Phase::Download) => {
-                format!("Downloading {}", words::updates(n.max(p.m as usize)))
+                tr_arg("Downloading {updates}", "{updates}", words::updates(n.max(p.m as usize)))
             }
-            (true, Phase::Install) => format!("Installing {}", words::updates(n.max(p.m as usize))),
+            (true, Phase::Install) => tr_arg("Installing {updates}", "{updates}", words::updates(n.max(p.m as usize))),
             (true, Phase::Clean) => "Cleaning up".to_string(),
         };
         let label = match p.phase {
             _ if self.progress.is_none() => "Starting\u{2026}".to_string(),
-            Phase::Lists if p.m > 0 => format!("Package lists · {} of {}", p.n, p.m),
+            Phase::Lists if p.m > 0 => tr_args("Package lists · {done} of {total}", &[("{done}", &p.n.to_string()), ("{total}", &p.m.to_string())]),
             Phase::Lists => "Package lists".to_string(),
-            Phase::Download if p.total > 0 => format!(
-                "{} of {}",
-                update::size_text(p.done),
-                update::size_text(p.total)
+            Phase::Download if p.total > 0 => tr_args(
+                "{done} of {total}",
+                &[("{done}", &update::size_text(p.done)), ("{total}", &update::size_text(p.total))],
             ),
             Phase::Download => "Downloading".to_string(),
             Phase::Install if !p.item.is_empty() => {
-                format!("{} · {} of {}", p.item, (p.n + 1).min(p.m.max(1)), p.m)
+                tr_args(
+                    "{package} · {done} of {total}",
+                    &[
+                        ("{package}", &p.item),
+                        ("{done}", &(p.n + 1).min(p.m.max(1)).to_string()),
+                        ("{total}", &p.m.to_string()),
+                    ],
+                )
             }
             Phase::Install => "Installing".to_string(),
             Phase::Clean => "Clearing the download cache".to_string(),
@@ -397,7 +406,7 @@ impl Updates {
             c,
             t.f.body_bold,
             Rect::new(a.x + 15, a.y + 8, w, 18),
-            &title,
+            tr(&title),
             t.c.fg,
         );
         widgets::progress(
@@ -412,7 +421,7 @@ impl Updates {
             c,
             t.f.small,
             Rect::new(a.x + 15, a.y + 58, w, 14),
-            note,
+            tr(note),
             t.c.muted,
         );
         if p.install || self.starting == Some(true) {
@@ -451,9 +460,9 @@ impl Updates {
                 "hard-drive",
                 Tone::Warning,
                 "Not enough space",
-                format!("{why}\nClear downloads from the menu (8)."),
+                tr_arg("{reason}\nClear downloads from the menu (8).", "{reason}", words::failure(o, why)),
             ),
-            Outcome::Battery => ("battery-full", Tone::Warning, "Battery low", why.into()),
+            Outcome::Battery => ("battery-full", Tone::Warning, "Battery low", words::failure(o, why)),
             Outcome::Locked => (
                 "triangle-alert",
                 Tone::Warning,
@@ -494,7 +503,7 @@ impl Updates {
 
 impl Page for Updates {
     fn title(&self) -> &str {
-        "Updates"
+        tr("Updates")
     }
 
     fn icon(&self) -> &str {
@@ -502,7 +511,7 @@ impl Page for Updates {
     }
 
     fn status(&self) -> Option<(&str, Tone)> {
-        (self.state.channel == "edge").then_some(("EDGE", Tone::Warning))
+        (self.state.channel == "edge").then_some((tr("EDGE"), Tone::Warning))
     }
 
     fn start(&mut self, cx: &mut Cx) {
@@ -567,7 +576,7 @@ impl Page for Updates {
                         "gh0st.service",
                     ]));
                 } else if code != Some(0) {
-                    cx.toast_tone(Tone::Critical, "Couldn't restart Gh0st");
+                    cx.toast_tone(Tone::Critical, "Couldn't restart the ZeroPage OS interface");
                 }
             }
             return;
@@ -633,11 +642,11 @@ impl Page for Updates {
         let unused = if self.state.unused.is_empty() {
             "Remove unused".to_string()
         } else {
-            format!("Remove unused, {}", update::size_text(self.state.frees()))
+            tr_arg("Remove unused, {size}", "{size}", update::size_text(self.state.frees()))
         };
         c.add(Command::action(CMD_UNUSED, unused).enabled(!busy && !self.state.unused.is_empty()));
         let clean = if self.cache > 0 {
-            format!("Clear downloads, {}", update::size_text(self.cache))
+            tr_arg("Clear downloads, {size}", "{size}", update::size_text(self.cache))
         } else {
             "Clear downloads".to_string()
         };
@@ -664,7 +673,7 @@ impl Page for Updates {
                 APP_ICON,
                 None,
                 "Not checked yet",
-                &format!("{channel} channel"),
+                channel,
                 &[("Enter", "check now")],
             ),
             View::Current => {
@@ -681,9 +690,11 @@ impl Page for Updates {
             View::KernelBattery(pct) => ui.notice(
                 "triangle-alert",
                 Some(Tone::Warning),
-                &format!("Kernel update needs over {KERNEL_BATTERY}%"),
-                &format!(
-                    "The battery is at {pct}%. Charge it, then install.\nA power cut here can stop the device booting."
+                &tr_arg("Kernel update needs over {battery}%", "{battery}", KERNEL_BATTERY),
+                &tr_arg(
+                    "The battery is at {pct}%. Charge it, then install.\nA power cut here can stop the device booting.",
+                    "{pct}",
+                    pct,
                 ),
                 &[],
             ),
@@ -691,13 +702,13 @@ impl Page for Updates {
             View::Done(r) => {
                 let text = match st.installed_count {
                     0 | 1 => "Update installed".to_string(),
-                    n => format!("{n} updates installed"),
+                    n => tr_arg("{count} updates installed", "{count}", n),
                 };
                 let (note, key) = match r {
                     Restart::Device => ("Restart to start the new system", "restart"),
                     _ => (
-                        "Restarting Gh0st closes open apps\nand locks the screen",
-                        "restart Gh0st",
+                        "Restarting ZeroPage OS closes open apps\nand locks the screen",
+                        "restart ZeroPage OS",
                     ),
                 };
                 ui.notice(

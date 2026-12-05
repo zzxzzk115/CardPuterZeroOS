@@ -33,7 +33,6 @@
 //!     gh0st-helper root-grant STEM on|off        password
 //!     gh0st-helper update-stop
 //!     gh0st-helper update-auto on|off            password
-//!     gh0st-helper update-channel stable|edge    password
 //!     gh0st-helper apt-clean
 //!     gh0st-helper store-refresh
 //!     gh0st-helper store-install [--mirror auto|github|china] PKG[=VER]...   password
@@ -42,6 +41,7 @@
 //!     gh0st-helper user-create NAME              setup only, the new password
 //!     gh0st-helper setup-finish                  setup only
 //!     gh0st-helper files-worker                  password, never in setup
+//!     gh0st-helper drive mount NAME | drive eject DISK | drive tidy
 //!
 //! `usb-hid hold` builds the Keyboard app's USB gadget, prints `node NAME
 //! PATH` for each function and `state WORD` as the host takes it, and
@@ -65,6 +65,7 @@
 //! pkexec's.
 
 use crate::auth::{self, Auth};
+use gh0st_core::drives;
 use gh0st_core::hotspot::{self, Profile, Security};
 use gh0st_core::rfkill::{self, Radio};
 use gh0st_core::rootapps;
@@ -92,10 +93,6 @@ const SETUP_STATE: &str = "/var/lib/gh0st/setup.state";
 const SETUP_HOME: &str = "/var/lib/gh0st/setup-home";
 const LINGER_DIR: &str = "/var/lib/systemd/linger";
 const USER_UID: u32 = 1000;
-/// Our repo's stable source, from gh0st-base. Edge is the same with
-/// another suite, in its own file, so the URL lives in one place.
-const STABLE_SOURCES: &str = "/etc/apt/sources.list.d/gh0st.sources";
-use gh0st_core::update::EDGE_SOURCES;
 /// The device user's groups. One the system lacks is left out, so
 /// `useradd` doesn't fail on it. `users` is the stock first user's: Store
 /// apps open their root services' sockets to it.
@@ -132,6 +129,7 @@ pub enum Verb {
     UsbHid,
     /// Files' root worker: exec'd, with the caller's socket on fd 3.
     FilesWorker,
+    VerifyPassword,
     /// Classic Bluetooth (BR/EDR) on or off; LE stays on.
     BtClassic(bool),
     WifiPowersave(bool),
@@ -150,7 +148,7 @@ pub enum Verb {
     UpdateStop,
     UpdateAuto(bool),
     /// True for edge.
-    UpdateChannel(bool),
+    UpdateChannel,
     AptClean,
     /// The Store's engine (docs/store.md): the helper checks the job
     /// against the verified catalog, writes it, and starts the unit.
@@ -162,6 +160,9 @@ pub enum Verb {
     RootPlace(String, u32),
     /// Root without a password for an app, or not.
     RootGrant(String, bool),
+    DriveMount(String),
+    DriveEject(String),
+    DriveTidy,
 }
 
 /// More apps than this in one install is not a person asking.
@@ -190,11 +191,12 @@ impl Verb {
             | Verb::UpdateAutoremove
             | Verb::RootGrant(..)
             | Verb::UpdateAuto(_)
-            | Verb::UpdateChannel(_)
+            | Verb::UpdateChannel
             | Verb::StoreInstall(..)
             | Verb::StoreRemove(_)
             | Verb::StoreUpgrade(_)
-            | Verb::FilesWorker => true,
+            | Verb::FilesWorker
+            | Verb::VerifyPassword => true,
             // The hotspot carries the trust NetworkManager's polkit grant
             // already gives the device user.
             Verb::Rfkill(..)
@@ -209,6 +211,10 @@ impl Verb {
             | Verb::UsbHid
             // The radio the user already turned on, one half of it.
             | Verb::BtClassic(_)
+            // These fixed operations independently validate the USB target.
+            | Verb::DriveMount(_)
+            | Verb::DriveEject(_)
+            | Verb::DriveTidy
             | Verb::Power(_)
             | Verb::UserCreate(_)
             | Verb::SetupFinish
@@ -261,6 +267,10 @@ pub fn parse(args: &[String]) -> Option<Verb> {
         ["usb-power", s] => Verb::UsbPower(on(s)?),
         ["usb-hid", "hold"] => Verb::UsbHid,
         ["files-worker"] => Verb::FilesWorker,
+        ["drive", "mount", n] if drives::is_name(n) => Verb::DriveMount(n.to_string()),
+        ["drive", "eject", n] if drives::is_name(n) => Verb::DriveEject(n.to_string()),
+        ["drive", "tidy"] => Verb::DriveTidy,
+        ["verify-password"] => Verb::VerifyPassword,
         ["bt-classic", s] => Verb::BtClassic(on(s)?),
         ["wifi-powersave", s] => Verb::WifiPowersave(on(s)?),
         ["hotspot", "name", n] if hotspot::valid_name(n) => Verb::HotspotName(n.to_string()),
@@ -279,8 +289,7 @@ pub fn parse(args: &[String]) -> Option<Verb> {
         ["root-grant", s, o] if rootapps::is_stem(s) => Verb::RootGrant(s.to_string(), on(o)?),
         ["update-stop"] => Verb::UpdateStop,
         ["update-auto", s] => Verb::UpdateAuto(on(s)?),
-        ["update-channel", "stable"] => Verb::UpdateChannel(false),
-        ["update-channel", "edge"] => Verb::UpdateChannel(true),
+        ["update-channel", "stable" | "edge"] => Verb::UpdateChannel,
         ["apt-clean"] => Verb::AptClean,
         ["store-refresh"] => Verb::StoreRefresh,
         ["store-remove", p] if store::is_package(p) => Verb::StoreRemove(p.to_string()),
@@ -1100,6 +1109,7 @@ fn act(v: Verb) -> Result<(), String> {
         Verb::UsbHid => usb_hid_hold(),
         // main runs it before auth, as it reads its own line.
         Verb::FilesWorker => Err("files-worker runs from main".into()),
+        Verb::VerifyPassword => Ok(()),
         Verb::BtClassic(on) => bt_classic(on),
         Verb::WifiPowersave(on) => {
             write_nm(
@@ -1196,15 +1206,7 @@ fn act(v: Verb) -> Result<(), String> {
             "--now",
             "gh0st-update-daily.timer",
         ]),
-        Verb::UpdateChannel(edge) => {
-            set_channel(edge)?;
-            run(&[
-                "systemctl",
-                "start",
-                "--no-block",
-                "gh0st-update-check.service",
-            ])
-        }
+        Verb::UpdateChannel => Err("Gh0st OS update channels are disabled on ZeroPage".into()),
         Verb::AptClean => run(&["apt-get", "clean"]),
         Verb::StoreRefresh => store_job(Job::Refresh, Mirror::Auto),
         Verb::StoreInstall(m, pkgs) => {
@@ -1216,6 +1218,9 @@ fn act(v: Verb) -> Result<(), String> {
             store_job(Job::Remove(p), Mirror::Auto)
         }
         Verb::StoreUpgrade(m) => store_job(Job::Upgrade, m),
+        Verb::DriveMount(_) | Verb::DriveEject(_) | Verb::DriveTidy => {
+            Err("drive verbs run from main".into())
+        }
     }
 }
 
@@ -1247,44 +1252,6 @@ fn store_job(job: Job, mirror: Mirror) -> Result<(), String> {
     run(&["systemctl", "start", "--no-block", "gh0st-store.service"])
 }
 
-/// Edge adds a second source: the stable one with `Suites: edge`.
-fn set_channel(edge: bool) -> Result<(), String> {
-    if !edge {
-        return match std::fs::remove_file(EDGE_SOURCES) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(format!("{EDGE_SOURCES}: {e}"))
-            }
-            _ => Ok(()),
-        };
-    }
-    let stable =
-        std::fs::read_to_string(STABLE_SOURCES).map_err(|e| format!("{STABLE_SOURCES}: {e}"))?;
-    let text = edge_sources(&stable).ok_or("the Gh0st OS source has no Suites line")?;
-    write_conf(EDGE_SOURCES, &text)
-}
-
-/// The stable stanza with its suite swapped.
-fn edge_sources(stable: &str) -> Option<String> {
-    let mut found = false;
-    let mut out = String::from("# Settings > System > Updates > Channel: every test build.\n");
-    for line in stable.lines() {
-        if line.trim_start().starts_with('#') {
-            continue;
-        }
-        // deb822 field names ignore case.
-        if line
-            .get(..7)
-            .is_some_and(|f| f.eq_ignore_ascii_case("suites:"))
-        {
-            found = true;
-            out.push_str("Suites: edge\n");
-        } else {
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-    found.then_some(out)
-}
 
 pub fn main(args: &[String]) -> i32 {
     let Some(v) = parse(args) else {
@@ -1296,22 +1263,31 @@ pub fn main(args: &[String]) -> i32 {
              ip6-privacy on|off | dns auto|SERVERS | rfkill bluetooth|wlan on|off | usb-power on|off | usb-hid hold | bt-classic on|off | \
              wifi-powersave on|off | hotspot on|off | hotspot name NAME | hotspot password | \
              hotspot security wpa3|mixed | power off|reboot | update-check | update-install | update-autoremove | root-place STEM PID | root-grant STEM on|off | \
-             update-stop | update-auto on|off | update-channel stable|edge | apt-clean | \
+             update-stop | update-auto on|off | apt-clean | \
              store-refresh | store-install [--mirror auto|github|china] PKG... | \
              store-remove PKG | store-upgrade [--mirror auto|github|china] | \
-             user-create NAME | setup-finish | files-worker"
+             user-create NAME | setup-finish | files-worker | \
+             drive mount NAME | drive eject DISK | drive tidy"
         );
         return 2;
     };
-    if v == Verb::FilesWorker {
-        return files_worker();
+    match &v {
+        Verb::FilesWorker => return files_worker(),
+        Verb::DriveMount(n) => return crate::drive::mount(n),
+        Verb::DriveEject(n) => return crate::drive::eject(n),
+        Verb::DriveTidy => return crate::drive::tidy(),
+        _ => {}
     }
     if v.setup_only() && !in_setup() {
         eprintln!("gh0st-helper: only during setup");
         return 13;
     }
     if v.gated() {
-        match auth::check() {
+        match if v == Verb::VerifyPassword {
+            auth::check_fresh()
+        } else {
+            auth::check()
+        } {
             Auth::Ok => {}
             Auth::Required => {
                 eprintln!("gh0st-helper: password required");
@@ -1415,6 +1391,8 @@ mod tests {
 
     #[test]
     fn the_files_worker_takes_no_arguments_and_needs_the_password() {
+        assert_eq!(parse(&args("verify-password")), Some(Verb::VerifyPassword));
+        assert!(Verb::VerifyPassword.gated());
         assert_eq!(parse(&args("files-worker")), Some(Verb::FilesWorker));
         assert_eq!(parse(&args("files-worker /bin/sh")), None);
         assert_eq!(parse(&args("files-worker --root")), None);
@@ -1476,7 +1454,7 @@ mod tests {
         );
         assert_eq!(
             parse(&args("update-channel edge")),
-            Some(Verb::UpdateChannel(true))
+            Some(Verb::UpdateChannel)
         );
         assert_eq!(parse(&args("apt-clean")), Some(Verb::AptClean));
         assert_eq!(
@@ -1629,17 +1607,6 @@ mod tests {
         ] {
             assert_eq!(parse(&args(verb)).unwrap().gated(), gated, "{verb}");
         }
-    }
-
-    #[test]
-    fn edge_is_the_stable_source_with_its_suite_swapped() {
-        let stable = "# Gh0st OS\nTypes: deb\nURIs: https://x/apt\nSuites: stable\nComponents: main\nSigned-By: /k.pgp\n";
-        let edge = edge_sources(stable).unwrap();
-        assert!(edge.contains("URIs: https://x/apt\nSuites: edge\nComponents: main\n"));
-        assert!(!edge.contains("stable"));
-        assert_eq!(edge_sources("Types: deb\n"), None);
-        let lower = edge_sources("Types: deb\nsuites: stable\n").unwrap();
-        assert!(lower.contains("Suites: edge\n") && !lower.contains("stable"));
     }
 
     #[test]

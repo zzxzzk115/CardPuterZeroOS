@@ -1,0 +1,11 @@
+Package: zeropage-alarm
+Version: @GH0ST_VERSION@
+Architecture: arm64
+Maintainer: ZeroPage OS
+Section: utils
+Priority: optional
+Depends: gh0st (>= 0.5.2), gh0st-locales (>= 1), pulseaudio-utils
+Description: Alarm clock for ZeroPage OS
+ A clock with multiple alarms and four synthesized ringtones. Each alarm
+ can sound once, every day, on weekdays or on weekends.
+ The optional user service keeps time when the alarm app is closed.

@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/gh0st",
+    "crates/gh0st-alarm",
     "crates/gh0st-core",
     "crates/gh0st-dbus",
     "crates/gh0st-keyringd",
@@ -19,6 +20,8 @@ members = [
     "crates/gh0st-text",
     "crates/gh0st-media",
     "crates/gh0st-keyboard",
+    "crates/gh0st-desktop",
+    "crates/gh0st-wayland",
 ]
 
 [workspace.package]
@@ -38,6 +41,7 @@ gh0st-dbus = { path = "crates/gh0st-dbus" }
 libc = "0.2"
 gh0st-keyringd = { path = "crates/gh0st-keyringd" }
 gh0st-session = { path = "crates/gh0st-session" }
+gh0st-wayland = { path = "crates/gh0st-wayland" }
 # The keyring's crypto: audited RustCrypto crates, never our own.
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }

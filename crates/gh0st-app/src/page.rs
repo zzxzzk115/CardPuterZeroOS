@@ -74,6 +74,13 @@ pub trait Page {
         let _ = (key, cx);
     }
 
+    /// A primary pointer click in the page body, in screen coordinates.
+    /// The press and release positions let a page require the same target.
+    /// Modal UI and the shell's actions take their clicks first.
+    fn click(&mut self, from: (i32, i32), to: (i32, i32), cx: &mut Cx) {
+        let _ = (from, to, cx);
+    }
+
     /// Esc, or 4, was pressed: go back one step. Return false to stay, for
     /// example after leaving a mode. The default closes the page; on the
     /// first page the SDK asks for a 0.7 s hold before the app closes.
@@ -94,6 +101,19 @@ pub trait Page {
     /// the page's [`hints`](Bars::hints).
     fn typing(&self) -> bool {
         false
+    }
+
+    /// A focused, ordinary text field that accepts the system's Pinyin input.
+    /// Passwords, commands and format-specific fields leave this off.
+    fn pinyin_input(&self) -> bool {
+        false
+    }
+
+    /// Inserts text committed by Pinyin. Raw editors can insert it as one edit.
+    fn insert_pinyin(&mut self, text: &str, cx: &mut Cx) {
+        for c in text.chars() {
+            self.key(Key::Char(c), cx);
+        }
     }
 
     /// A dialog from [`Cx::ask`] closed: Yes with its field's text, or No.
@@ -139,6 +159,19 @@ pub trait Page {
     /// it, the one on top first, in front or not.
     fn low_memory(&mut self, level: u8, cx: &mut Cx) {
         let _ = (level, cx);
+    }
+
+    /// The device locked (true) or unlocked. Every page on the stack hears
+    /// it, in front or behind: an app that shows something past the panel,
+    /// as the Desktop's TV, hides it here. Needs a shell on link version 3.
+    fn locked(&mut self, locked: bool, cx: &mut Cx) {
+        let _ = (locked, cx);
+    }
+
+    /// The shell refused [`Cx::unlock_device`]: a wrong password, or too
+    /// many tries. `wait_ms` is how long before another try counts.
+    fn unlock_refused(&mut self, wait_ms: u64, cx: &mut Cx) {
+        let _ = (wait_ms, cx);
     }
 
     /// The answer to [`Cx::pick`]: the paths picked, or None when the user
@@ -300,6 +333,7 @@ pub(crate) enum Request {
     Watch {
         id: u64,
         fd: RawFd,
+        priority: bool,
     },
     Unwatch(u64),
     HoldReads(u64, bool),
@@ -312,6 +346,9 @@ pub(crate) enum Request {
     Links,
     Notify(String),
     KeepAwake(bool),
+    InUse(bool),
+    LockDevice,
+    UnlockDevice(Vec<u8>),
     Open(String),
     /// Step back to the app that opened this one, running on behind.
     Leave,
@@ -341,13 +378,13 @@ pub struct Settings {
 impl Settings {
     /// Reads the file again, for changes other programs made meanwhile.
     pub(crate) fn reload(&mut self) {
-        self.config = Config::load(self.config.path());
+        *self = Self::load(self.config.path());
     }
 
     pub(crate) fn load(path: &std::path::Path) -> Settings {
-        Settings {
-            config: Config::load(path),
-        }
+        let config = Config::load(path);
+        gh0st_core::i18n::set_language(gh0st_core::i18n::Language::of(&config));
+        Settings { config }
     }
 
     /// The whole file, for the typed readers of shared keys such as
@@ -389,7 +426,10 @@ impl Settings {
     fn update(&mut self, f: impl FnOnce(&mut Config)) {
         let path = self.config.path().to_path_buf();
         match Config::update(&path, f) {
-            Ok(fresh) => self.config = fresh,
+            Ok(fresh) => {
+                gh0st_core::i18n::set_language(gh0st_core::i18n::Language::of(&fresh));
+                self.config = fresh;
+            }
             Err(e) => eprintln!("gh0st app: saving {}: {e}", path.display()),
         }
     }
@@ -421,6 +461,10 @@ pub(crate) struct Shared {
     pub clip: crate::clipboard::Clip,
     /// Whose recent list: the home folder, or a test's own.
     pub home: PathBuf,
+    /// The loop's time at this call, and whether its minutes are the test
+    /// driver's own: for [`Cx::to_next_minute`].
+    pub now: u64,
+    pub own_minutes: bool,
 }
 
 impl Shared {
@@ -442,6 +486,8 @@ impl Shared {
             home: std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("/tmp")),
+            now: 0,
+            own_minutes: false,
         }
     }
 
@@ -537,6 +583,17 @@ impl Cx<'_> {
                 .any(|r| matches!(r, Request::Ask(..)))
     }
 
+    /// Milliseconds until the clock's next minute: the wall clock's on a
+    /// device, the test driver's own in tests. For a page that shows the
+    /// time: [`after`](Cx::after) this, and again from its timer.
+    pub fn to_next_minute(&self) -> u64 {
+        if self.s.own_minutes {
+            return 60_000 - self.s.now % 60_000;
+        }
+        let (_, at) = gh0st_core::rt::clock_text(true);
+        at.saturating_sub(gh0st_core::rt::now_ms()).max(1)
+    }
+
     /// Fires [`Page::timer`] once, `ms` from now.
     pub fn after(&mut self, ms: u64) -> Timer {
         let id = self.s.id();
@@ -594,7 +651,25 @@ impl Cx<'_> {
     /// [`unwatch`](Cx::unwatch). Make it non-blocking.
     pub fn watch(&mut self, fd: RawFd) -> Watch {
         let id = self.s.id();
-        self.s.requests.push(Request::Watch { id, fd });
+        self.s.requests.push(Request::Watch {
+            id,
+            fd,
+            priority: false,
+        });
+        Watch(id)
+    }
+
+    /// Like [`watch`](Cx::watch), but [`Page::ready`] runs on priority
+    /// data only (POLLPRI). Watch an open `/proc/self/mountinfo` this way
+    /// to hear mounts come and go: it always reads as readable, so
+    /// `watch` would wake the page on every turn.
+    pub fn watch_priority(&mut self, fd: RawFd) -> Watch {
+        let id = self.s.id();
+        self.s.requests.push(Request::Watch {
+            id,
+            fd,
+            priority: true,
+        });
         Watch(id)
     }
 
@@ -700,7 +775,7 @@ impl Cx<'_> {
             .enumerate()
             .map(|(i, a)| Handler {
                 id: a.id().to_string(),
-                name: a.entry.name.clone(),
+                name: a.display_name().to_owned(),
                 icon: a
                     .entry
                     .icon
@@ -834,6 +909,31 @@ impl Cx<'_> {
     /// clock the user watches without typing. False lets it go dark again.
     pub fn keep_awake(&mut self, on: bool) {
         self.s.requests.push(Request::KeepAwake(on));
+    }
+
+    /// The user is at this app away from the panel, as on the Desktop's
+    /// TV: the device doesn't lock while this holds, in front or behind.
+    /// The panel may still go dark. The shell honours it for our own apps
+    /// only; false lets the lock count start again.
+    pub fn in_use(&mut self, on: bool) {
+        self.s.requests.push(Request::InUse(on));
+    }
+
+    /// Locks the device, as a long Tab does: the lock screen asks for the
+    /// password, and every linked app hears `lock`. The shell honours it
+    /// for our own apps only, as the Desktop's power menu on the TV.
+    pub fn lock_device(&mut self) {
+        self.s.requests.push(Request::LockDevice);
+    }
+
+    /// Unlocks the device with `password`, typed somewhere past the panel
+    /// (the Desktop's lock screen on the TV). The shell checks it as its
+    /// own lock screen does, tries and waits included: right, every app
+    /// hears `locked(false)`; wrong, this one hears
+    /// [`Page::unlock_refused`]. Our own apps only. The password is wiped
+    /// once sent.
+    pub fn unlock_device(&mut self, password: Vec<u8>) {
+        self.s.requests.push(Request::UnlockDevice(password));
     }
 
     /// False while the shell has another app, or itself, in front.

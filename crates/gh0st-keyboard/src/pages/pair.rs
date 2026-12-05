@@ -49,7 +49,7 @@ impl Pair {
         s.device_at(&self.device)
             .map(|d| d.name.clone())
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| words::THE_HOST.into())
+            .unwrap_or_else(|| gh0st_core::i18n::tr(words::THE_HOST).into())
     }
 
     fn look(&mut self, s: &mut Shared, cx: &mut Cx) {
@@ -75,7 +75,7 @@ fn spaced(code: u32) -> String {
 
 impl Screen for Pair {
     fn title(&self) -> &str {
-        words::PAIR
+        gh0st_core::i18n::tr(words::PAIR)
     }
 
     fn icon(&self) -> &str {

@@ -1,6 +1,7 @@
 //! The terminal's settings page, opened from the menu or `s` in scroll mode. Every
 //! change saves at once; the terminal reads them back when the page closes.
 
+use gh0st_core::i18n::tr;
 use gh0st_app::gfx::theme::TERM_TERMINUS;
 use gh0st_app::prelude::*;
 
@@ -49,7 +50,7 @@ fn step<T: PartialEq + Copy>(all: &[T], cur: T, d: i32) -> T {
 
 impl Page for Prefs {
     fn title(&self) -> &str {
-        "Terminal"
+        tr("Terminal")
     }
 
     fn start(&mut self, cx: &mut Cx) {
@@ -67,13 +68,13 @@ impl Page for Prefs {
             kb => format!("{kb} KB"),
         };
         let rows = [
-            Row::choice("Cell size", &cell),
-            Row::choice("Grid", if s.mode == "fit" { "Fit" } else { "Magnify" }),
-            Row::choice("Magnify grid", &s.window_size),
-            Row::toggle("Top bar", s.bar),
-            Row::choice("History", &history),
-            Row::choice("Cursor", &s.cursor),
-            Row::toggle("Alt sends Esc", s.alt_esc),
+            Row::choice(gh0st_core::i18n::tr("Cell size"), &cell),
+            Row::choice(gh0st_core::i18n::tr("Grid"), tr(if s.mode == "fit" { "Fit" } else { "Magnify" })),
+            Row::choice(gh0st_core::i18n::tr("Magnify grid"), &s.window_size),
+            Row::toggle(gh0st_core::i18n::tr("Top bar"), s.bar),
+            Row::choice(gh0st_core::i18n::tr("History"), &history),
+            Row::choice(gh0st_app::i18n::tr("Cursor"), tr(&s.cursor)),
+            Row::toggle(gh0st_core::i18n::tr("Alt sends Esc"), s.alt_esc),
         ];
         debug_assert_eq!(rows.len(), ROWS);
         ui.list(&self.list, &rows);

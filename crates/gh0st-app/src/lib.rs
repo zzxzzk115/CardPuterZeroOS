@@ -8,6 +8,7 @@ mod command;
 mod dialog;
 mod field;
 mod form;
+mod ime;
 pub mod frames;
 pub mod helper;
 mod key;
@@ -27,7 +28,7 @@ mod tiles;
 /// Notices in the shell's notifications: the file format and folders, for
 /// posting with more than [`Cx::post`] gives (a count, a tone, another app
 /// to open).
-pub use gh0st_core::notify;
+pub use gh0st_core::{i18n, notify};
 /// Time, the clock and poll, as the SDK's loop uses them.
 pub use gh0st_core::rt;
 pub mod testing;
@@ -45,11 +46,12 @@ pub use gh0st_core::keys::{Key as RawKey, State as KeyState};
 pub use gh0st_core::sound::Sound;
 /// What a toast or a top-bar word says about itself.
 pub use gh0st_ui::theme::Tone;
+pub use ime::PinyinScheme;
 pub use key::{Key, codes};
 pub use list::{Action, Grid, List, Row, Scroll, cycle};
 pub use page::{Cx, Handler, Job, JobEvent, Page, Pick, Post, Settings, Timer, Watch};
 pub use portal::{PickMode, PickSpec};
-pub use run::{Options, run, run_with};
+pub use run::{Options, run, run_setup, run_with};
 pub use search::Search;
 pub use steps::Steps;
 pub use tiles::Tiles;

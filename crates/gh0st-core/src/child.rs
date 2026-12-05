@@ -76,6 +76,10 @@ pub struct Extra<'a> {
     pub env: Vec<(&'static str, String)>,
     /// An fd the child keeps across exec, named in `env`.
     pub keep_fd: Option<RawFd>,
+    /// Sent to the child when its parent dies: a parent that may be killed
+    /// outright (the Desktop) ends its apps this way. SIGTERM, so an app
+    /// can still save.
+    pub parent_death: Option<libc::c_int>,
 }
 
 /// As `spawn`, with `extra`.
@@ -124,6 +128,16 @@ pub fn spawn_with<S: AsRef<OsStr>>(
                     libc::write(fd, b"0".as_ptr().cast(), 1);
                     libc::close(fd);
                 }
+                Ok(())
+            });
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(sig) = extra.parent_death {
+        // SAFETY: prctl is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(move || {
+                libc::prctl(libc::PR_SET_PDEATHSIG, sig, 0, 0, 0);
                 Ok(())
             });
         }

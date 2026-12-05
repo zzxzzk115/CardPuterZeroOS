@@ -183,6 +183,76 @@ impl Sound {
     }
 }
 
+/// Synthesized ringtones, with stable identifiers for the alarm's settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AlarmTone {
+    #[default]
+    TwinBell,
+    Digital,
+    Westminster,
+    FurElise,
+}
+
+impl AlarmTone {
+    pub const ALL: [Self; 4] = [
+        Self::TwinBell,
+        Self::Digital,
+        Self::Westminster,
+        Self::FurElise,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::TwinBell => "twin-bell",
+            Self::Digital => "digital",
+            Self::Westminster => "westminster",
+            Self::FurElise => "fur-elise",
+        }
+    }
+
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|tone| tone.id() == id)
+    }
+
+    pub fn render(self) -> Vec<i16> {
+        let notes = match self {
+            Self::TwinBell => [
+                (0, 811.0),
+                (115, 925.0),
+                (230, 811.0),
+                (345, 925.0),
+                (460, 811.0),
+                (575, 925.0),
+                (690, 811.0),
+                (805, 925.0),
+            ]
+            .into_iter()
+            .map(|(at, hz)| Note::new(at, hz, 240, 95.0, Voice::Bell))
+            .collect::<Vec<_>>(),
+            Self::Digital => [0, 150, 300, 450]
+                .into_iter()
+                .map(|at| Note::new(at, 1400.0, 105, 160.0, Voice::Hollow))
+                .collect(),
+            Self::Westminster => [415.3, 370.0, 329.6, 246.9]
+                .into_iter()
+                .enumerate()
+                .map(|(i, hz)| Note::new(i as u32 * 420, hz, 920, 430.0, Voice::Bell))
+                .collect(),
+            Self::FurElise => [
+                659.3, 622.3, 659.3, 622.3, 659.3, 493.9, 587.3, 523.3, 440.0,
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(i, hz)| Note::new(i as u32 * 195, hz, 320, 140.0, Voice::Wood))
+            .collect(),
+        };
+        // Give the panel's speaker amplifier time to wake after idle.
+        let mut samples = vec![0; ms(120)];
+        samples.extend(mix(&notes, 0.52));
+        samples
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Voice {
     /// A sine with a touch of its octave: a soft tick or blip.

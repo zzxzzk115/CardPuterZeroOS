@@ -5,6 +5,7 @@
 //! screen on, the clock ticks each minute and the battery is read every 2 s.
 //! Dark, neither runs.
 
+use gh0st_core::i18n::tr_args;
 use crate::hold::{HeldKey, LOCK_HOLD_MS, TabHold};
 use crate::home::{self, Entry, Home, Icon, Layout, Mode, Picture, Size};
 use crate::lock::{self, Lock};
@@ -24,6 +25,7 @@ use gh0st_core::config::{self, Config};
 use gh0st_core::esc::EscHold;
 use gh0st_core::evdev;
 use gh0st_core::handlers;
+use gh0st_core::i18n::tr_arg;
 use gh0st_core::job::{self, Job};
 use gh0st_core::keyring::{Answer, ToDaemon, ToShell};
 use gh0st_core::keys::{self, Key, Keyboard, State, code};
@@ -200,6 +202,8 @@ enum JobKind {
     PromptCheck,
     /// The helper restarting (true) or powering off.
     Power(bool),
+    DriveMount(String),
+    DriveTidy,
     /// Root's helper placing a granted app's trampoline, by its group.
     RootPlace(i32),
 }
@@ -306,6 +310,9 @@ struct Shell {
     wall_from: Option<(String, &'static str, Option<std::time::SystemTime>)>,
     display: Box<dyn Display>,
     input: Input,
+    pointers: Option<gh0st_core::pointer::Pointers>,
+    pointer_pos: Option<(i32, i32)>,
+    pointer_down: Option<crate::mouse::Target>,
     kb: Keyboard,
     signals: rt::Signals,
     watches: Vec<(Wake, Watch)>,
@@ -324,6 +331,9 @@ struct Shell {
     lock_password: bool,
     /// `gh0st.lock.after`, or None for only by hand.
     lock_after_ms: Option<u64>,
+    /// Apps on link version 3 were told `lock 1`: at the lock screen, or
+    /// once a dark outlasted Lock after.
+    apps_locked: bool,
     /// What `passwd -S` said; None before it answered or when it failed.
     account: Option<Account>,
     probing: bool,
@@ -334,6 +344,9 @@ struct Shell {
     /// left by Esc, is not this one's.
     check_input: Option<Vec<u8>>,
     check_pid: i32,
+    /// The check under way is an app's unlock, as the Desktop's on the TV:
+    /// its group, to hear a refusal.
+    remote_check: Option<i32>,
     /// This check already ran a second time.
     check_retried: bool,
     tries: Tries,
@@ -444,11 +457,15 @@ struct Shell {
     services: Services,
     /// Under `--sim`: tests may swap the programs that check passwords.
     sim: bool,
+    /// USB drives: when to mount them, and where to look.
+    drives: crate::drives::Drives,
+    drive_src: Option<crate::drives::Source>,
     /// Where each app's cgroup goes, when the unit delegates one.
     cgroups: Option<Cgroups>,
     /// The system is going down: restarting (true) or powering off. The
     /// last frame says so, and the panel keeps it until the power goes.
     bye: Option<bool>,
+    bye_frame_at: Option<u64>,
     /// The shell started a power off (a flat battery), which halts with
     /// the power on: the bye screen asks for the side switch.
     ask_switch: bool,
@@ -464,6 +481,9 @@ struct Shell {
     prompts: Prompts,
     /// Apps' sudo, asking for the password (askpass.rs).
     askpass: Option<crate::askpass::Server>,
+    root_requests: Option<crate::askpass::Server>,
+    root_question: Option<RootQuestion>,
+    root_retry: Option<RootRetry>,
     /// Granted apps waiting to be placed.
     root_go: Vec<RootGo>,
     /// The keyring said its vault is open.
@@ -478,6 +498,18 @@ struct Shell {
     /// The prompt password under `unix_chkpwd`, and that check's pid.
     prompt_input: Option<Vec<u8>>,
     prompt_pid: i32,
+}
+
+struct RootRetry {
+    app: App,
+    files: Vec<PathBuf>,
+    until: u64,
+}
+
+struct RootQuestion {
+    id: u64,
+    pgid: i32,
+    app: App,
 }
 
 fn home_dir() -> PathBuf {
@@ -523,6 +555,7 @@ impl Shell {
             sandbox::prepare(Path::new(&home), &notify::user_dir());
         }
         let config = Config::load(&config::default_path());
+        gh0st_core::i18n::set_language(gh0st_core::i18n::Language::of(&config));
         let t = Theme::new(theme::named(config.palette_name()));
         let (display, input): (Box<dyn Display>, Input) = match &sim {
             Some(dir) => {
@@ -538,6 +571,16 @@ impl Shell {
             }
         };
         let on_device = sim.is_none();
+        let pointers = match &input {
+            Input::Device(device) => {
+                let mut pointers = gh0st_core::pointer::Pointers::new(
+                    Some(&device.path), t.m.width, t.m.height,
+                );
+                pointers.open();
+                Some(pointers)
+            }
+            Input::Script(_) => None,
+        };
         let layout = Layout::of(&config);
         let terminal = terminal_of(&config);
         let dark_ms = config.dark_ms();
@@ -575,6 +618,9 @@ impl Shell {
             t,
             display,
             input,
+            pointers,
+            pointer_pos: None,
+            pointer_down: None,
             kb: Keyboard::load(),
             signals,
             watches,
@@ -586,11 +632,13 @@ impl Shell {
             wake_to: None,
             lock_password: config.lock_password(),
             lock_after_ms: config.lock_after_ms(),
+            apps_locked: false,
             account: None,
             probing: false,
             probe_retried: false,
             check_input: None,
             check_pid: 0,
+            remote_check: None,
             check_retried: false,
             tries: Tries::default(),
             tries_path: None,
@@ -657,11 +705,21 @@ impl Shell {
                 _ => Services::start(rt::now_ms(), sim.is_some()),
             },
             prompts: Prompts::default(),
+            drive_src: if sim.is_some() {
+                crate::drives::Source::sim()
+            } else {
+                Some(crate::drives::Source::system())
+            },
+            drives: crate::drives::Drives::default(),
             askpass: None,
+            root_requests: None,
+            root_question: None,
+            root_retry: None,
             root_go: Vec::new(),
             sim: sim.is_some(),
             cgroups: if on_device { Cgroups::own() } else { None },
             bye: None,
+            bye_frame_at: None,
             ask_switch: false,
             on_device,
             audio_exe: if on_device {
@@ -726,6 +784,16 @@ impl Shell {
                 Err(e) => eprintln!("gh0st shell: askpass: {e}"),
             }
         }
+        let sim_root = s.sim.then(|| std::env::var("GH0ST_ROOT_REQUEST_SIM_APP").ok()).flatten();
+        if on_device || sim_root.is_some() {
+            let dir = std::env::var_os("XDG_RUNTIME_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir);
+            match crate::askpass::Server::discover(&dir, sim_root) {
+                Ok(server) => s.root_requests = Some(server),
+                Err(error) => eprintln!("gh0st shell: root requests: {error}"),
+            }
+        }
         // A shell that stopped in the dark left Wi-Fi off.
         if on_device && std::fs::remove_file(wifi_marker()).is_ok() {
             child::fire(&["nmcli", "radio", "wifi", "on"]);
@@ -744,6 +812,7 @@ impl Shell {
             // once `passwd -S` says the account has one.
             s.probe_account();
         }
+        s.scan_drives();
         Ok(s)
     }
 
@@ -819,7 +888,9 @@ impl Shell {
                     return;
                 }
                 // Dark or Esc meanwhile rested the field: the answer is stale.
-                let current = self.screen == Screen::Locked && self.lock.checking;
+                // An app's unlock stays current until its answer.
+                let current = (self.screen == Screen::Locked && self.lock.checking)
+                    || self.remote_check.is_some();
                 if result == password::Check::Broken && current && !self.check_retried {
                     if let Some(input) = self.check_input.take() {
                         self.check_retried = true;
@@ -856,11 +927,17 @@ impl Shell {
                 if current {
                     let ok = result != password::Check::Wrong;
                     self.sound(if ok { Sound::Unlock } else { Sound::Error });
-                    self.lock.checked(ok, rt::now_ms());
+                    let remote = self.remote_check.take();
+                    if remote.is_none() || self.lock.checking {
+                        self.lock.checked(ok, rt::now_ms());
+                    }
                     if ok {
                         // Broken twice lets the user in this once: a
                         // lockout means a reflash. The next lock asks again.
                         self.unlock();
+                    } else if let Some(pgid) = remote {
+                        let wait = self.tries.wait(password::boottime());
+                        self.tell_app(pgid, &["unlock-refused", &wait.to_string()]);
                     }
                 }
                 self.dirty = true;
@@ -868,6 +945,7 @@ impl Shell {
             JobKind::PromptCheck => self.prompt_checked(&j),
             JobKind::Power(restart) if !j.ok() => {
                 self.bye = None;
+                self.bye_frame_at = None;
                 self.ask_switch = false;
                 self.full_flush = true;
                 self.toast(if restart {
@@ -877,6 +955,86 @@ impl Shell {
                 });
             }
             JobKind::Power(_) => {}
+            JobKind::DriveMount(name) => {
+                let out = j.ok().then(|| j.output());
+                if self.debug {
+                    eprintln!("gh0st shell: drive {name}: {out:?}");
+                }
+                let part = self.drive_parts().into_iter().find(|p| p.name == name);
+                self.drives.mounted(&name, part.as_ref(), out.as_deref());
+                self.scan_drives();
+            }
+            JobKind::DriveTidy => {
+                self.drives.tidied();
+                self.scan_drives();
+            }
+        }
+    }
+
+    fn drive_parts(&self) -> Vec<gh0st_core::drives::Part> {
+        let Some(src) = &self.drive_src else {
+            return Vec::new();
+        };
+        let info = std::fs::read_to_string(&src.mountinfo).unwrap_or_default();
+        gh0st_core::drives::scan(&src.sys, &info)
+    }
+
+    /// Reads what is plugged in and mounted, asks the helper for what the
+    /// drives want, and posts their notices. Mounting waits while locked.
+    fn scan_drives(&mut self) {
+        use gh0st_core::drives;
+        let Some(src) = &self.drive_src else { return };
+        let Some(user) = gh0st_core::password::user_name(my_uid()) else {
+            return;
+        };
+        let info = std::fs::read_to_string(&src.mountinfo).unwrap_or_default();
+        let parts = drives::scan(&src.sys, &info);
+        let devs: Vec<(u32, u32)> = drives::parse_mountinfo(&info)
+            .into_iter()
+            .map(|m| m.dev)
+            .collect();
+        let mounted = drives::mounts(&info, &drives::base(&user));
+        let present = |n: &str| src.present(n);
+        // Not behind a password: a drive plugged into a locked device
+        // waits for whoever unlocks it.
+        let can_mount = !self.lock_secure && self.dark_since.is_none() && self.config.drive_automount();
+        let acts = self.drives.plan(
+            &crate::drives::Seen {
+                parts: &parts,
+                mounted_devs: &devs,
+                drives: &mounted,
+                present: &present,
+            },
+            can_mount,
+        );
+        let helper = src.helper.clone();
+        for a in acts {
+            let (kind, args) = match &a {
+                crate::drives::Act::Mount(n) => (
+                    JobKind::DriveMount(n.clone()),
+                    vec!["drive", "mount", n.as_str()],
+                ),
+                crate::drives::Act::Tidy => (JobKind::DriveTidy, vec!["drive", "tidy"]),
+            };
+            let mut argv: Vec<&str> = helper.iter().map(String::as_str).collect();
+            argv.extend(args);
+            if !self.start_job(kind.clone(), &argv) {
+                match kind {
+                    JobKind::DriveMount(n) => self.drives.mounted(&n, None, None),
+                    _ => self.drives.tidied(),
+                }
+            }
+        }
+        let dir = notify::user_dir();
+        for n in std::mem::take(&mut self.drives.out) {
+            let _ = match n {
+                crate::drives::Note::Post(n) => notify::post(&dir, &n),
+                crate::drives::Note::Remove(tag) => notify::remove(&dir, crate::drives::APP, &tag),
+                crate::drives::Note::Keep(tags) => {
+                    sweep_drive_notices(&dir, &tags);
+                    Ok(())
+                }
+            };
         }
     }
 
@@ -1162,6 +1320,20 @@ impl Shell {
         }
     }
 
+    /// The device locked or unlocked: every app on link version 3 hears it,
+    /// in front or behind. The Desktop locks its TV with it.
+    fn lock_apps(&mut self, locked: bool) {
+        if self.apps_locked == locked {
+            return;
+        }
+        self.apps_locked = locked;
+        for t in self.tasks.iter() {
+            if let Some(l) = t.link.as_ref().filter(|_| t.link_v >= 3) {
+                l.send(&["lock", if locked { "1" } else { "0" }]);
+            }
+        }
+    }
+
     fn drop_preview(&mut self, id: u64) {
         let had = self.preview.len();
         self.preview.retain(|(i, _)| *i != id);
@@ -1191,7 +1363,7 @@ impl Shell {
             match shot.map(|c| save_screenshot(&c)) {
                 Some(Ok(p)) => fields.push(link::path_field(&p)),
                 Some(Err(e)) => {
-                    self.toast(format!("Screenshot failed: {e}"));
+                    self.toast(tr_arg("Screenshot failed: {error}", "{error}", e));
                     word = "fail";
                 }
                 None => word = "fail",
@@ -1227,12 +1399,14 @@ impl Shell {
             // Queued before the lock, it dies with it. Kept, it would stop
             // the lock screen drawing and bring the app up past it.
             self.pending = None;
+            self.root_retry = None;
             return;
         }
         // The app comes back once the lock screen has slid off it.
         if !self.held.is_empty() || self.lock_slide.is_some() {
             return;
         }
+        self.run_root_retry(now);
         match self.pending.take() {
             Some(Pending::Pause) => self.pause_front(now),
             Some(Pending::Resume(id)) => self.resume(&id, now),
@@ -1263,7 +1437,7 @@ impl Shell {
             Which::Keyring => {
                 self.keyring_open = false;
                 self.prompts
-                    .retain(|o| matches!(o, Origin::Portal(..) | Origin::Sudo(_)));
+                    .retain(|o| matches!(o, Origin::Portal(..) | Origin::Sudo(_) | Origin::RootRestart(_)));
             }
         }
         if self.screen == Screen::Prompt && self.prompts.is_empty() {
@@ -1306,8 +1480,8 @@ impl Shell {
         let n = Notice {
             app: "gh0st".into(),
             tag: tag.into(),
-            title: title.into(),
-            body: "It kept failing to start. Restart the device.".into(),
+            title: gh0st_core::i18n::tr(title).into(),
+            body: gh0st_core::i18n::tr("It kept failing to start. Restart the device.").into(),
             tone: notify::Tone::Critical,
             time: notify::now_secs(),
             ..Notice::default()
@@ -1387,6 +1561,14 @@ impl Shell {
     /// Shows the next question when nothing else is in the way. Over an
     /// app, it parks the app first; never over the lock screen or the dark.
     fn maybe_prompt(&mut self, now: u64) {
+        if self.screen != Screen::Prompt
+            && let Some(question) = &self.root_question
+            && (self.locked() || self.tasks.front().is_none_or(|task| task.pgid != question.pgid))
+        {
+            let id = question.id;
+            self.answer_root_restart(id, false, now);
+            self.prompts.remove(&Origin::RootRestart(id));
+        }
         if self.screen == Screen::Prompt {
             if self.prompts.is_empty() && self.pending.is_none() {
                 self.prompt_leave();
@@ -1436,7 +1618,7 @@ impl Shell {
             }
             Err(name) => {
                 let why = match name {
-                    Some(n) => format!("{n} holds the screen: can't ask"),
+                    Some(name) => tr_arg("{app} holds the screen: can't ask", "{app}", &name),
                     None => "Can't ask now".into(),
                 };
                 self.refuse_prompts(&why);
@@ -1474,6 +1656,7 @@ impl Shell {
                 }
                 Origin::Portal(id, verb) => self.answer_portal(id, verb, Answer::Deny),
                 Origin::Sudo(id) => self.answer_sudo(id, None),
+                Origin::RootRestart(id) => self.answer_root_restart(id, false, rt::now_ms()),
                 _ => {}
             }
             self.prompts.done();
@@ -1524,6 +1707,7 @@ impl Shell {
                         self.services.tell(&ToDaemon::Answer { id, answer });
                     }
                     Origin::Portal(id, verb) => self.answer_portal(id, verb, answer),
+                    Origin::RootRestart(id) => self.answer_root_restart(id, answer == Answer::Once, now),
                     _ => {}
                 }
                 self.prompts.done();
@@ -1539,6 +1723,7 @@ impl Shell {
                     }
                     Origin::Portal(id, verb) => self.answer_portal(id, verb, Answer::Deny),
                     Origin::Sudo(id) => self.answer_sudo(id, None),
+                    Origin::RootRestart(id) => self.answer_root_restart(id, false, now),
                     _ => {}
                 }
                 if let Some(mut old) = self.prompt_input.take() {
@@ -1596,39 +1781,165 @@ impl Shell {
         };
         for ev in a.ready(ready) {
             match ev {
-                crate::askpass::Event::Ask { id, stem } => self.sudo_ask(id, &stem),
+                crate::askpass::Event::Ask { id, stem, pid, command } => self.sudo_ask(id, &stem, pid, command),
                 crate::askpass::Event::Gone(id) => {
                     self.prompts.remove(&Origin::Sudo(id));
                     self.dirty = true;
                 }
+                crate::askpass::Event::Discover { .. } => {}
             }
         }
     }
 
-    /// App `stem`'s sudo asks for the password. Only an app that runs as
-    /// root by its own word may: the Store's mark, or sudo in its `Exec`.
-    fn sudo_ask(&mut self, id: u64, stem: &str) {
+    /// Declared root apps and the foreground app on a compatibility
+    /// restart can ask for the password.
+    fn sudo_ask(&mut self, id: u64, stem: &str, pid: u32, command: Option<String>) {
         let app = self.apps.iter().find(|a| a.id() == stem);
-        let root = app.is_some_and(|a| {
+        let declared = app.is_some_and(|a| {
             apps::exempt(a, gh0st_core::store::needs_root(stem)) == Some(apps::Exempt::Root)
         });
-        let Some(app) = app.filter(|_| root) else {
+        let compat = app.is_some_and(|a| self.tasks.iter().any(|t| t.id == a.file && t.root_compat));
+        let allowed = if compat {
+            !self.locked() && app.is_some_and(|a| {
+                self.tasks.front().is_some_and(|t| t.id == a.file
+                    && (self.sim || gh0st_core::procfs::belongs_to(pid as i32, t.pgid)))
+                    && self.root_compat_allowed(a, &Config::load(&config::default_path()))
+            })
+        } else {
+            declared
+        };
+        let Some(app) = app.filter(|_| allowed) else {
             eprintln!("gh0st shell: askpass: {stem} doesn't run as root");
             self.answer_sudo(id, None);
             return;
         };
-        let reason = format!(
-            "{} asks for root. Your password lets it in.",
-            app.entry.name
-        );
+        let kind = if compat {
+            let Some(command) = command.filter(|command| prompt::command_fits(&self.t, command)) else {
+                self.answer_sudo(id, None);
+                self.toast("Cannot verify the requested sudo command");
+                return;
+            };
+            Kind::SudoCommand { app: app.display_name().into(), command }
+        } else {
+            Kind::Password {
+                reason: tr_arg(
+                    "{app} asks for root. Your password lets it in.",
+                    "{app}",
+                    app.display_name(),
+                ),
+                retry: false,
+            }
+        };
         self.prompts.push(Ask {
             origin: Origin::Sudo(id),
-            kind: Kind::Password {
-                reason,
-                retry: false,
-            },
+            kind,
         });
         self.dirty = true;
+    }
+
+    fn root_requests_said(&mut self, ready: &[bool]) {
+        let Some(server) = self.root_requests.as_mut() else { return };
+        for event in server.ready(ready) {
+            match event {
+                crate::askpass::Event::Discover { id, stem, pid } => self.ask_root_restart(id, &stem, pid),
+                crate::askpass::Event::Gone(id) => {
+                    if self.root_question.as_ref().is_some_and(|q| q.id == id) {
+                        self.root_question = None;
+                    }
+                    self.prompts.remove(&Origin::RootRestart(id));
+                    self.dirty = true;
+                }
+                crate::askpass::Event::Ask { .. } => {}
+            }
+        }
+    }
+
+    fn root_compat_allowed(&self, app: &App, config: &Config) -> bool {
+        let grants = apps::isolation(config, app, false).grants;
+        !app.entry.terminal
+            && !apps::blocks_root_compat(config, &app.file)
+            && grants.network && grants.camera && grants.mic
+            && (self.sim || {
+                gh0st_core::rootapps::refuse(app.id()).is_none()
+                    && gh0st_core::rootapps::desktop_of(app.id()).is_some_and(|(path, ours)| {
+                        ours == app.ours && std::fs::read_to_string(path).ok()
+                            .and_then(|text| gh0st_core::desktop::parse(&text)).as_ref() == Some(&app.entry)
+                    })
+            })
+    }
+
+    fn ask_root_restart(&mut self, id: u64, stem: &str, pid: u32) {
+        let request = self.tasks.front().filter(|task| {
+            (task.sandboxed || self.sim) && !task.root_compat
+                && (self.sim || gh0st_core::procfs::belongs_to(pid as i32, task.pgid))
+        }).and_then(|task| {
+            self.apps.iter().find(|app| app.file == task.id && app.id() == stem)
+                .map(|app| (task.pgid, app))
+        });
+        if let Some((pgid, app)) = request
+            && !self.locked() && self.prompts.is_empty() && self.root_question.is_none()
+        {
+            if self.root_compat_allowed(app, &Config::load(&config::default_path())) {
+                self.prompts.push(Ask {
+                    origin: Origin::RootRestart(id),
+                    kind: Kind::RootRestart { app: app.display_name().into() },
+                });
+                self.root_question = Some(RootQuestion { id, pgid, app: app.clone() });
+                self.dirty = true;
+                return;
+            }
+            self.toast("This app cannot use root compatibility mode");
+        }
+        if let Some(server) = &mut self.root_requests {
+            server.answer(id, None);
+        }
+    }
+
+    fn answer_root_restart(&mut self, id: u64, approve: bool, now: u64) {
+        if let Some(server) = &mut self.root_requests {
+            server.answer(id, None);
+        }
+        let Some(question) = self.root_question.take() else { return };
+        if question.id != id || !approve {
+            eprintln!(
+                "gh0st shell: root compatibility restart declined for {}",
+                question.app.id()
+            );
+            return;
+        }
+        let Some(task) = self.tasks.iter().find(|t| {
+            t.pgid == question.pgid && t.id == question.app.file
+                && t.resumable() && self.prompt_app.as_deref() == Some(t.id.as_str())
+        }) else { return };
+        self.root_retry = Some(RootRetry { app: question.app, files: task.opened.clone(), until: now + 6_000 });
+        let task_id = task.id.clone();
+        self.tasks.close(&task_id, now);
+        self.prompt_app = None;
+    }
+
+    fn run_root_retry(&mut self, now: u64) {
+        let Some(retry) = &self.root_retry else { return };
+        if now >= retry.until || self.pending.is_some()
+            || !matches!(self.screen, Screen::Home | Screen::Prompt)
+        {
+            self.root_retry = None;
+            return;
+        }
+        if self.screen == Screen::Prompt || self.app_front() || self.tasks.get(&retry.app.file).is_some() {
+            return;
+        }
+        let Some(retry) = self.root_retry.take() else { return };
+        let config = Config::load(&config::default_path());
+        let current = apps::scan_all(&self.dirs, &config, gh0st_core::desktop::is_executable);
+        if let Some(app) = current.iter().find(|app| {
+            app.file == retry.app.file && app.ours == retry.app.ours && app.entry == retry.app.entry
+        }) && self.root_compat_allowed(app, &config)
+        {
+            eprintln!("gh0st shell: root compatibility restart approved for {}", app.id());
+            self.launch_mode(app, &retry.files, true);
+        } else {
+            self.toast("This app cannot use root compatibility mode");
+        }
     }
 
     fn answer_sudo(&mut self, id: u64, pw: Option<&[u8]>) {
@@ -1764,6 +2075,7 @@ impl Shell {
     /// waits, so it is read again after every app and before every write.
     fn reload_config(&mut self) {
         self.config = Config::load(&config::default_path());
+        gh0st_core::i18n::set_language(gh0st_core::i18n::Language::of(&self.config));
         self.t = Theme::new(theme::named(self.config.palette_name()));
         self.home.set_layout(Layout::of(&self.config));
         self.terminal = terminal_of(&self.config);
@@ -1868,8 +2180,8 @@ impl Shell {
         let icon = icon_for(&a.icon, a.ours, custom, tint, |p| self.picture(p));
         Entry {
             id: a.file.clone(),
-            name: a.entry.name.clone(),
-            note: a.entry.comment.clone(),
+            name: a.display_name().to_owned(),
+            note: a.display_comment().to_owned(),
             icon,
             count: self.count_for(a),
             folder: apps::folder(&self.config, &a.file),
@@ -1922,8 +2234,128 @@ impl Shell {
         self.tasks.front().is_some()
     }
 
+    fn pointer_target(&self, x: i32, y: i32) -> Option<crate::mouse::Target> {
+        use crate::mouse::Target;
+        let t = &self.t;
+        if y >= t.m.height - t.m.hint_h {
+            let (slot, _) = t.m.softkey_x.iter().enumerate().min_by_key(|(_, cx)| (*cx - x).abs())?;
+            let chips = home::chips(self.home_menu.is_some(), self.home.open_folder().is_some());
+            return (!chips[slot].is_empty()).then_some(Target::Chip(char::from(b'4' + slot as u8)));
+        }
+        if self.home_menu.is_some() {
+            let body = widgets::body(t);
+            if !body.contains(x, y) {
+                return None;
+            }
+            let index = ((y - body.y) / t.m.menu_row_h) as usize;
+            return (index < MENU_ROWS).then_some(Target::Menu(index));
+        }
+        self.home.hit(x, y).map(Target::App)
+    }
+
+    fn pointer_event(&mut self, event: gh0st_core::pointer::Event, now: u64) {
+        use crate::mouse::{self, Target};
+        use gh0st_core::pointer::Kind;
+        if self.tasks.get("desktop.desktop").is_some() {
+            self.pointer_down = None;
+            return;
+        }
+        if self.app_front() {
+            self.pointer_down = None;
+            self.pointer_pos = None;
+            if self.lock_secure || self.power.is_some() || self.pending.is_some() {
+                return;
+            }
+            self.last_input = now;
+            self.undim();
+            if let Some(link) = self.tasks.front()
+                .filter(|task| task.link_v >= link::POINTER_VERSION)
+                .and_then(|task| task.link.as_ref())
+            {
+                event.send(link);
+            }
+            return;
+        }
+        if self.screen == Screen::Off && event.kind == Kind::Press {
+            self.wake(now);
+            self.pointer_down = None;
+            return;
+        }
+        if self.screen != Screen::Home || self.power.is_some() || self.lock_secure {
+            self.pointer_down = None;
+            return;
+        }
+        self.last_input = now;
+        self.undim();
+        self.pointer_pos = event.cursor.then_some((event.x, event.y));
+        self.dirty = true;
+        let target = self.pointer_target(event.x, event.y);
+        match event.kind {
+            Kind::Press => self.pointer_down = target,
+            Kind::Release => {
+                let pressed = self.pointer_down.take();
+                match target.filter(|_| target == pressed) {
+                    Some(Target::App(index)) => {
+                        self.home.select(index);
+                        self.open_selected();
+                    }
+                    Some(Target::Menu(index)) => {
+                        self.home_menu = Some(index);
+                        self.menu_key(mouse::pressed(code::ENTER, None));
+                    }
+                    Some(Target::Chip(key)) if self.home_menu.is_some() => {
+                        self.menu_key(mouse::pressed(0, Some(key)));
+                    }
+                    Some(Target::Chip(key)) => self.nav_key(mouse::pressed(0, Some(key))),
+                    None => {}
+                }
+            }
+            Kind::Menu => {
+                self.pointer_down = None;
+                if self.home_menu.take().is_none() {
+                    if let Some(Target::App(index)) = target {
+                        self.home.select(index);
+                    }
+                    self.home_menu = Some(0);
+                }
+            }
+            Kind::Back => {
+                self.pointer_down = None;
+                if self.home_menu.take().is_none() && !self.close_folder() {
+                    self.home.cancel_search();
+                }
+            }
+            Kind::Wheel(steps) => {
+                self.pointer_down = None;
+                let down = steps > 0;
+                for _ in 0..steps.unsigned_abs().min(8) {
+                    if self.home_menu.is_some() {
+                        let code = if down { code::DOWN } else { code::UP };
+                        self.menu_key(mouse::pressed(code, None));
+                    } else {
+                        let nav = match (self.home.layout(), down) {
+                            (Layout::Row, true) => keys::Nav::Right,
+                            (Layout::Row, false) => keys::Nav::Left,
+                            (_, true) => keys::Nav::Down,
+                            (_, false) => keys::Nav::Up,
+                        };
+                        self.move_sel(nav);
+                    }
+                }
+            }
+            Kind::Cancel | Kind::MenuUp | Kind::BackUp => self.pointer_down = None,
+            Kind::Move => {}
+        }
+    }
+
     fn run(&mut self) -> i32 {
+        let panel = if self.sim {
+            None
+        } else {
+            gh0st_core::panel_handoff::claim_ui()
+        };
         let mut keys_buf = Vec::new();
+        let mut pointer_events = Vec::new();
         loop {
             let app = self.app_front();
             // Not while an app is about to come back: it would flash. The
@@ -1975,6 +2407,7 @@ impl Shell {
                 (shell && self.lock_waiting()).then_some(now + 1000),
                 self.wifi_off_at(),
                 self.keyring_lock_at(),
+                self.apps_lock_at(),
                 (self.low.warning() == Warning::Countdown).then_some(now + 1000),
                 self.input.next_at(),
                 shell
@@ -1997,6 +2430,7 @@ impl Shell {
                     .any(Overlay::needs_refresh))
                 .then_some(now + overlay::REFRESH_MS),
                 self.tasks.next_at(now),
+                self.root_retry.as_ref().map(|retry| retry.until),
             ]);
             let mut fds = vec![rt::pollfd(self.input.fd()), rt::pollfd(self.signals.fd())];
             fds.extend(self.watches.iter().map(|(_, w)| rt::pollfd(w.fd())));
@@ -2014,6 +2448,16 @@ impl Shell {
             let askpass_at = fds.len();
             if let Some(a) = &self.askpass {
                 fds.extend(a.fds().into_iter().map(rt::pollfd));
+            }
+            let root_requests_at = fds.len();
+            if let Some(server) = &self.root_requests {
+                fds.extend(server.fds().into_iter().map(rt::pollfd));
+            }
+            let pointers_at = fds.len();
+            if let Some(pointers) = &self.pointers {
+                let mut pointer_fds = Vec::new();
+                pointers.fds(&mut pointer_fds);
+                fds.extend(pointer_fds.into_iter().map(rt::pollfd));
             }
             if let Err(e) = rt::wait(&mut fds, deadline) {
                 eprintln!("gh0st shell: poll: {e}");
@@ -2040,15 +2484,20 @@ impl Shell {
                             let _ = self.screenshot();
                         }
                         _ => {
-                            self.tasks.close_all(now);
-                            self.services.stop();
-                            if self.bye.is_none() && !self.sim && system_stopping() {
+                            if self.bye.is_none() && !self.sim && crate::splash::system_stopping() {
                                 self.bye = Some(false);
                             }
+                            self.tasks.close_all(now);
                             if let Some(restart) = self.bye {
                                 eprintln!("gh0st shell: the system is going down");
                                 self.draw_bye(restart);
+                                if let Some(panel) = &panel
+                                    && let Err(e) = panel.mark_ui(self.ask_switch)
+                                {
+                                    eprintln!("gh0st panel: {e}");
+                                }
                             }
+                            self.services.stop();
                             return 0;
                         }
                     }
@@ -2073,6 +2522,7 @@ impl Shell {
             }
             if status_changed {
                 self.refresh_status();
+                self.scan_drives();
             }
             for (i, (_, j)) in self.jobs.iter_mut().enumerate() {
                 if rt::readable(&fds[jobs_at + i]) {
@@ -2088,13 +2538,31 @@ impl Shell {
             if fds[services_at..askpass_at].iter().any(rt::readable) {
                 self.services_said();
             }
-            let asked: Vec<bool> = fds[askpass_at..].iter().map(rt::readable).collect();
+            let asked: Vec<bool> = fds[askpass_at..root_requests_at].iter().map(rt::readable).collect();
             if asked.iter().any(|&r| r) {
                 self.askpass_said(&asked);
+            }
+            let requested = &fds[root_requests_at..pointers_at];
+            if requested.iter().any(rt::readable) {
+                self.root_requests_said(&requested.iter().map(rt::readable).collect::<Vec<_>>());
+            }
+            if let Some(pointers) = &mut self.pointers {
+                for fd in &fds[pointers_at..] {
+                    if fd.revents != 0 {
+                        pointers.ready(fd.fd, fd.revents, &mut pointer_events);
+                    }
+                }
+                for event in pointer_events.drain(..) {
+                    self.pointer_event(event, now);
+                }
             }
             keys_buf.clear();
             self.input.keys(now, rt::readable(&fds[0]), &mut keys_buf);
             for &(c, v) in &keys_buf {
+                if v == 1 {
+                    self.pointer_down = None;
+                    self.dirty |= self.pointer_pos.take().is_some();
+                }
                 match v {
                     1 if !self.held.contains(&c) => self.held.push(c),
                     0 => self.held.retain(|&h| h != c),
@@ -2119,6 +2587,12 @@ impl Shell {
             let prompts = &self.prompts;
             if let Some(a) = self.askpass.as_mut() {
                 a.reconcile(|id| prompts.has(&Origin::Sudo(id)));
+            }
+            if let Some(server) = self.root_requests.as_mut() {
+                server.reconcile(|id| prompts.has(&Origin::RootRestart(id)));
+            }
+            if self.root_question.as_ref().is_some_and(|q| !prompts.has(&Origin::RootRestart(q.id))) {
+                self.root_question = None;
             }
             self.maybe_portal(now);
             // A portal open sets what is pending: now, not at the next key.
@@ -2248,6 +2722,9 @@ impl Shell {
     }
 
     fn next_frame(&self, now: u64) -> Option<u64> {
+        if self.bye.is_some() {
+            return self.bye_frame_at;
+        }
         if let Some(s) = &self.lock_slide {
             return Some(s.anim.next_frame(now));
         }
@@ -2277,6 +2754,12 @@ impl Shell {
         }
         if self.wifi_off_at().is_some_and(|t| now >= t) {
             self.wifi_sleep();
+        }
+        if self.apps_lock_at().is_some_and(|t| now >= t) {
+            if self.debug {
+                eprintln!("gh0st shell: apps locked in the dark");
+            }
+            self.lock_apps(true);
         }
         if self.keyring_lock_at().is_some_and(|t| now >= t) {
             self.services.tell(&ToDaemon::Lock);
@@ -2318,7 +2801,7 @@ impl Shell {
             self.power_tick(now);
         }
         // Any wake while something moves draws the next frame.
-        if self.next_frame(now).is_some() {
+        if self.next_frame(now).is_some_and(|at| self.bye.is_none() || now >= at) {
             self.dirty = true;
         } else if self.screen == Screen::Switcher && self.stats_at.is_some_and(|t| now >= t) {
             self.sample_usage(now);
@@ -2374,7 +2857,10 @@ impl Shell {
             }
             self.pending = Some(Pending::Lock);
         }
-        let d = self.esc.update(now, self.esc_down);
+        // An app that passes Esc on (the Desktop's TV) closes from the
+        // switcher instead.
+        let closable = self.tasks.front().is_none_or(|t| t.closable);
+        let d = self.esc.update(now, self.esc_down && closable);
         if d.hide_hint {
             self.hide_banner(BannerOwner::Esc);
         }
@@ -2392,8 +2878,9 @@ impl Shell {
         if self.low.warning() == Warning::Countdown {
             self.low
                 .update(self.battery_dir.as_deref().and_then(battery::sample), now);
-            let text = format!(
-                "Battery low: shutting down in {} s",
+            let text = tr_arg(
+                "Battery low: shutting down in {seconds} s",
+                "{seconds}",
                 self.low.seconds_left(now)
             );
             let critical = gh0st_ui::theme::Tone::Critical;
@@ -2631,7 +3118,7 @@ impl Shell {
                 self.input.grab(false);
                 self.hide_banner(BannerOwner::Tab);
                 if let Some(name) = name {
-                    self.toast(format!("{name} can't be paused"));
+                    self.toast(tr_arg("{name} can't be paused", "{name}", &name));
                 }
             }
         }
@@ -2647,12 +3134,27 @@ impl Shell {
 
     /// The bye screen, lit and over any app or overlay.
     fn draw_bye(&mut self, restart: bool) {
+        use crate::splash::{self, FRAME_MS};
+        let now = rt::now_ms();
         let t = self.t;
-        self.display.resume();
-        self.display.overlay_clear(0);
-        self.display.overlay_clear(1);
-        power::bye(&mut self.canvas, &t, restart, self.ask_switch);
-        self.display.flush_all(&self.canvas);
+        let first = self.bye_frame_at.is_none();
+        if first {
+            self.display.resume();
+            self.display.overlay_clear(0);
+            self.display.overlay_clear(1);
+            power::bye(&mut self.canvas, &t, restart, self.ask_switch);
+        }
+        let track = splash::segment_track(&self.canvas);
+        if self.config.animations() {
+            splash::draw_segments(&mut self.canvas, &t, track, Some(splash::phase(now)));
+            self.bye_frame_at = Some(now - now % FRAME_MS + FRAME_MS);
+        }
+        if first {
+            self.display.flush_all(&self.canvas);
+        } else {
+            self.display.flush(&self.canvas, track);
+        }
+        self.paced = false;
         if let Some(bl) = &self.backlight {
             if bl.get().is_none_or(|r| r <= 1) || self.dimmed.is_some() {
                 let raw = self.saved_raw.or(self.dimmed).unwrap_or(bl.max);
@@ -2695,7 +3197,27 @@ impl Shell {
         if !self.keyring_open || self.screen != Screen::Off {
             return None;
         }
-        Some(self.dark_since? + self.lock_after_ms?)
+        Some(self.lock_from()? + self.lock_after_ms?)
+    }
+
+    /// The dark has lasted Lock after: apps hear `lock 1` now, so the
+    /// Desktop's TV locks with the device, not at the wake.
+    fn apps_lock_at(&self) -> Option<u64> {
+        if self.apps_locked || self.screen != Screen::Off {
+            return None;
+        }
+        Some(self.lock_from()? + self.lock_after_ms?)
+    }
+
+    /// One of our apps says the user is at it away from the panel.
+    fn in_use(&self) -> bool {
+        self.tasks.iter().any(|t| t.ours && t.in_use)
+    }
+
+    /// When the Lock after count starts: the dark, unless an app of ours
+    /// is in use, which holds it off. Apps already locked stay so.
+    fn lock_from(&self) -> Option<u64> {
+        lock_start(self.dark_since, self.in_use(), self.apps_locked)
     }
 
     fn wifi_off_at(&self) -> Option<u64> {
@@ -2735,7 +3257,12 @@ impl Shell {
     /// A key in the dark: the lock screen at rest once Lock after has
     /// passed, else straight back to where it was. True if it locked.
     fn wake(&mut self, now: u64) -> bool {
-        let locked = lock_due(self.lock_secure, self.dark_since, self.lock_after_ms, now);
+        let locked = lock_due(
+            self.lock_secure || self.apps_locked,
+            self.lock_from(),
+            self.lock_after_ms,
+            now,
+        );
         if locked {
             self.screen_on(now);
         } else {
@@ -2776,6 +3303,7 @@ impl Shell {
             self.full_flush = true;
             self.dirty = true;
             self.sync_grab();
+            self.scan_drives();
             return;
         }
         // Until the app is back, stray keys land on the lock screen, which
@@ -2815,6 +3343,7 @@ impl Shell {
         // Nothing queued before the lock may run past it.
         self.pending = None;
         self.services.tell(&ToDaemon::Lock);
+        self.lock_apps(true);
         // What was copied may be a password: it goes with the lock, unless
         // Settings keeps it.
         if self.config.get_bool(config::key::CLIPBOARD_KEEP) != Some(true) {
@@ -2838,6 +3367,54 @@ impl Shell {
         self.sync_grab();
     }
 
+    /// An app of ours sent the password typed past the panel. It is checked
+    /// as the lock screen's: one try, the waits after wrong ones, the vault
+    /// opened by a right one. A refusal goes back to the app.
+    fn unlock_from(&mut self, pgid: i32, mut pw: Vec<u8>) {
+        let locked = self.lock_secure || matches!(self.screen, Screen::Locked);
+        if !locked || self.remote_check.is_some() || self.lock.checking {
+            password::wipe(&mut pw);
+            return;
+        }
+        if !self.lock_password {
+            password::wipe(&mut pw);
+            self.sound(Sound::Unlock);
+            self.unlock();
+            return;
+        }
+        let wait = self.tries.wait(password::boottime());
+        if wait > 0 {
+            password::wipe(&mut pw);
+            let secs = wait.to_string();
+            self.tell_app(pgid, &["unlock-refused", &secs]);
+            return;
+        }
+        self.remote_check = Some(pgid);
+        self.check_password(pw);
+    }
+
+    fn tell_app(&self, pgid: i32, fields: &[&str]) {
+        if let Some(l) = self
+            .tasks
+            .iter()
+            .find(|t| t.pgid == pgid)
+            .and_then(|t| t.link.as_ref())
+        {
+            l.send(fields);
+        }
+    }
+
+    /// Locked while the panel is dark, as from the Desktop's TV: the panel
+    /// stays dark, the wake asks the password, and apps and the keyring
+    /// lock now.
+    fn lock_in_dark(&mut self) {
+        self.lock_secure = true;
+        self.lock_apps(true);
+        self.services.tell(&ToDaemon::Lock);
+        self.keyring_open = false;
+        self.unlock_sent = false;
+    }
+
     /// Locked by hand, from home or the switcher: the password is asked.
     fn lock_now(&mut self, now: u64) {
         self.unlock_to = match self.screen {
@@ -2850,6 +3427,7 @@ impl Shell {
     }
 
     fn unlock(&mut self) {
+        self.lock_apps(false);
         self.lock.rest();
         self.lock_secure = false;
         self.dark_since = None;
@@ -2858,6 +3436,7 @@ impl Shell {
         if self.debug {
             eprintln!("gh0st shell: unlocked");
         }
+        self.scan_drives();
         self.maybe_ask_open();
         let mut slide = self.config.animations().then(|| LockSlide {
             anim: crate::motion::Anim {
@@ -2908,8 +3487,8 @@ impl Shell {
 
     fn wants_password(&self, now: u64) -> bool {
         asks_password(
-            self.lock_secure,
-            self.dark_since,
+            self.lock_secure || self.apps_locked,
+            self.lock_from(),
             self.lock_after_ms,
             now,
             self.lock_password,
@@ -2989,9 +3568,26 @@ impl Shell {
         let mut sounds = Vec::new();
         let mut open_files: Vec<(Option<String>, PathBuf)> = Vec::new();
         let mut leave = false;
+        let mut released = false;
+        let mut lock = false;
+        let mut unlock: Option<Vec<u8>> = None;
         if let Some(t) = self.tasks.iter_mut().find(|t| t.pgid == pgid) {
             let front = t.state == tasks::State::Front;
-            while let Some(m) = t.link.as_ref().and_then(|l| l.recv()) {
+            while let Some(mut m) = t.link.as_ref().and_then(|l| l.recv()) {
+                // Ours only: a password typed past the panel, as on the
+                // Desktop's TV. Its field is wiped here.
+                if t.ours && m.first().map(String::as_str) == Some("unlock") {
+                    if let Some(f) = m.get_mut(1) {
+                        let field = std::mem::take(f);
+                        if let Some(pw) = link::secret_of(&field) {
+                            if let Some(mut old) = unlock.replace(pw) {
+                                password::wipe(&mut old);
+                            }
+                        }
+                        field.into_bytes().fill(0);
+                    }
+                    continue;
+                }
                 match m.first().map(String::as_str) {
                     Some("hello") => {
                         t.linked = true;
@@ -3017,6 +3613,14 @@ impl Shell {
                         slept |= t.awake && !on;
                         t.awake = on;
                     }
+                    // Ours only: a hold on the lock is a hold on security.
+                    // Ours only, as inuse: the Desktop's Lock on the TV.
+                    Some("lock") if t.ours => lock = true,
+                    Some("inuse") if t.ours => {
+                        let on = m.get(1).is_some_and(|v| v == "1");
+                        released |= t.in_use && !on;
+                        t.in_use = on;
+                    }
                     _ => {}
                 }
             }
@@ -3025,7 +3629,12 @@ impl Shell {
             if t.link.as_ref().is_some_and(|l| l.closed()) {
                 t.link = None;
                 t.awake = false;
+                released |= std::mem::take(&mut t.in_use);
             }
+        }
+        // In use until now: the Lock after count starts again from here.
+        if released && self.dark_since.is_some() && !self.apps_locked {
+            self.dark_since = Some(rt::now_ms());
         }
         // The full timeout again from here, not at once.
         if slept {
@@ -3047,6 +3656,17 @@ impl Shell {
         if leave && self.pending.is_none() {
             self.pending = Some(Pending::Leave);
         }
+        let locked = self.lock_secure || self.screen == Screen::Locked;
+        let dark = self.screen == Screen::Off;
+        if let Some(pw) = unlock {
+            self.unlock_from(pgid, pw);
+        }
+        match lock_asked(lock, locked, dark, self.app_front()) {
+            LockAsk::OverApp if self.pending.is_none() => self.pending = Some(Pending::Lock),
+            LockAsk::Now => self.lock_now(rt::now_ms()),
+            LockAsk::InDark => self.lock_in_dark(),
+            _ => {}
+        }
         // What an app says stays private while the device is locked.
         if self.locked() {
             return;
@@ -3059,7 +3679,7 @@ impl Shell {
     /// An app in front asked, over the link, for app `name`.
     fn open_request(&mut self, name: &str) {
         let Some(app) = self.apps.iter().find(|a| a.answers_to(name)) else {
-            self.toast(format!("Can't find {name}"));
+            self.toast(tr_arg("Can't find {name}", "{name}", &name));
             return;
         };
         let front = self.tasks.front().map(|t| t.id.clone());
@@ -3088,7 +3708,7 @@ impl Shell {
                 }
                 Some(a) => a.clone(),
                 None => {
-                    self.toast(format!("Can't find {name}"));
+                    self.toast(tr_arg("Can't find {name}", "{name}", &name));
                     return false;
                 }
             },
@@ -3118,7 +3738,7 @@ impl Shell {
         }
         let running = self.tasks.get(&target.file);
         if running.is_some_and(|t| t.link_v < 2) {
-            self.toast(format!("Close {} to open this file", target.entry.name));
+            self.toast(tr_arg("Close {name} to open this file", "{name}", target.display_name()));
             return false;
         }
         let front = self.tasks.front().map(|t| t.id.clone());
@@ -3152,7 +3772,7 @@ impl Shell {
                 .all(|f| l.send(&["open", &link::path_field(f)]))
         });
         if !sent {
-            self.toast(format!("{name} didn't take the file"));
+            self.toast(tr_arg("{name} didn't take the file", "{name}", &name));
         }
         sent
     }
@@ -3174,7 +3794,7 @@ impl Shell {
         let opener = if self.tasks.front().is_some() {
             match self.park_front(now) {
                 Ok(o) => Some(o),
-                Err(Some(name)) => return self.toast(format!("{name} can't be paused")),
+                Err(Some(name)) => return self.toast(tr_arg("{name} can't be paused", "{name}", &name)),
                 Err(None) => return,
             }
         } else {
@@ -3190,7 +3810,7 @@ impl Shell {
                     self.return_to.pop();
                 }
                 self.take_screen();
-                self.toast(format!("{} is closing", app.entry.name));
+                self.toast(tr_arg("{name} is closing", "{name}", app.display_name()));
             }
             Some(_) => {
                 self.resume(id, now);
@@ -3249,18 +3869,27 @@ impl Shell {
 
     /// The app a notice belongs to, as home shows it: name and picture.
     fn notice_row(&mut self, n: &Notice) -> notices::Row {
+        let mut notice = n.clone();
+        if n.system
+            && n.app == gh0st_core::update::State::NOTICE_APP
+            && n.tag == gh0st_core::update::State::NOTICE_TAG
+            && let Some(current) = gh0st_core::update::State::read(&gh0st_core::update::State::path()).notice()
+        {
+            notice.title = current.title;
+            notice.body = current.body;
+        }
         let app = self.apps.iter().find(|a| a.answers_to(&n.app)).cloned();
         match app {
             Some(a) => {
                 let e = self.entry_for(&a);
                 notices::Row {
-                    notice: n.clone(),
+                    notice,
                     name: e.name,
                     icon: e.icon,
                 }
             }
             None => notices::Row {
-                notice: n.clone(),
+                notice,
                 name: n.app.clone(),
                 icon: Icon::Letter { tint: n.app.len() },
             },
@@ -3394,7 +4023,7 @@ impl Shell {
         self.drop_notice(&n);
         match self.tasks.get(&app.file).map(|t| t.state) {
             Some(tasks::State::Closing { .. }) => {
-                self.toast(format!("{} is closing", app.entry.name))
+                self.toast(tr_arg("{name} is closing", "{name}", app.display_name()))
             }
             Some(_) => self.pending = Some(Pending::Resume(app.file.clone())),
             None => self.launch(&app, &[]),
@@ -3516,12 +4145,12 @@ impl Shell {
         let date = rt::date_text();
         let wait = self.tries.wait(password::boottime());
         let pw_on = self.lock_password;
-        let wait_note = format!("Try again in {wait} s");
+        let wait_note = tr_arg("Try again in {count} s", "{count}", wait);
         // Only how many: what they say stays behind the lock.
         let waiting = match self.notices.len() {
             0 => String::new(),
             1 => "1 notification".into(),
-            n => format!("{n} notifications"),
+            n => tr_arg("{count} notifications", "{count}", n),
         };
         let no_password = !self.lock.field_open()
             && pw_on
@@ -3987,10 +4616,10 @@ impl Shell {
             .home
             .selected()
             .is_some_and(|e| self.pins.contains(&home::pin_key(e)));
-        let pin = if pinned { "Unpin" } else { "Pin" };
-        let layout = self.home.layout().label();
+        let pin = home::pin_label(&name, pinned);
+        let layout = gh0st_core::i18n::tr(self.home.layout().label());
         [
-            (MenuAct::Pin, format!("{pin} {name}"), String::new(), "p"),
+            (MenuAct::Pin, pin, String::new(), "p"),
             (MenuAct::Layout, "Layout".into(), layout.into(), "l"),
             (MenuAct::Find, "Find".into(), String::new(), "s"),
             (
@@ -4128,9 +4757,13 @@ impl Shell {
         match apps::toggle_pin(&key) {
             Ok((pins, on)) => {
                 self.pins = pins;
-                self.toast(format!("{} {name}", if on { "Pinned" } else { "Unpinned" }));
+                self.toast(tr_arg(
+                    if on { "Pinned {name}" } else { "Unpinned {name}" },
+                    "{name}",
+                    &name,
+                ));
             }
-            Err(e) => self.toast(format!("Couldn't save the pins: {e}")),
+            Err(e) => self.toast(tr_arg("Couldn't save the pins: {error}", "{error}", e)),
         }
         self.rescan();
     }
@@ -4163,7 +4796,7 @@ impl Shell {
         match self.tasks.get(&id).map(|t| t.state) {
             Some(tasks::State::Closing { .. }) => {
                 self.sound(Sound::Error);
-                self.toast(format!("{} is closing", app.entry.name))
+                self.toast(tr_arg("{name} is closing", "{name}", app.display_name()))
             }
             Some(_) => {
                 self.sound(Sound::Open);
@@ -4181,6 +4814,10 @@ impl Shell {
     /// Starts `app` in front. The shell lets go of the panel and keyboard
     /// until the app is paused or gone.
     fn launch(&mut self, app: &App, files: &[PathBuf]) {
+        self.launch_mode(app, files, false);
+    }
+
+    fn launch_mode(&mut self, app: &App, files: &[PathBuf], root_compat: bool) {
         self.power = None;
         self.esc_hold.cancel();
         self.tab_down = None;
@@ -4196,6 +4833,7 @@ impl Shell {
         // helper places in a cgroup of root's before the app runs.
         let mut go: Option<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)> = None;
         let argv = if self.on_device
+            && !root_compat
             && runs_as_root
             && !app.entry.terminal
             && gh0st_core::rootapps::granted(&stem)
@@ -4214,7 +4852,7 @@ impl Shell {
         } else {
             argv
         };
-        let sandboxed = self.on_device && iso.sandbox;
+        let sandboxed = self.on_device && iso.sandbox && !root_compat;
         let argv = if sandboxed {
             let user = notify::user_dir();
             let own = sandbox::notice_dir(&user, &stem);
@@ -4229,13 +4867,18 @@ impl Shell {
             let host = sandbox::Host::read(&home, &runtime);
             // Fail closed: an app the user expects isolated never starts
             // outside its sandbox.
-            match sandbox::argv(&host, iso.grants, &stem, &user, &argv)
+            let extra = sandbox::Extra {
+                root_discovery: self.root_requests.is_some()
+                    && Path::new(gh0st_core::askpass::REQUEST_HELPER).is_file(),
+                ..Default::default()
+            };
+            match sandbox::argv_with(&host, iso.grants, &stem, &user, &argv, &extra)
                 .filter(|_| Path::new(sandbox::BWRAP).exists())
             {
                 Some(a) => a,
                 None => {
                     self.sound(Sound::Error);
-                    self.toast(format!("Couldn't open {}: no sandbox", app.entry.name));
+                    self.toast(tr_arg("Couldn't open {app}: no sandbox", "{app}", app.display_name()));
                     return;
                 }
             }
@@ -4257,9 +4900,15 @@ impl Shell {
         if let Some((r, _)) = &go {
             env.push((gh0st_core::rootapps::GO_ENV, r.as_raw_fd().to_string()));
         }
-        if self.on_device && runs_as_root && Path::new(gh0st_core::askpass::SHIM_DIR).is_dir() {
-            let path =
-                std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".into());
+        if root_compat {
+            env.push((gh0st_core::askpass::COMPAT_ENV, "1".into()));
+        }
+        if self.on_device && (runs_as_root || root_compat) && Path::new(gh0st_core::askpass::SHIM_DIR).is_dir() {
+            let path = if root_compat {
+                gh0st_core::rootapps::SAFE_PATH.to_string()
+            } else {
+                std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".into())
+            };
             env.push(("PATH", format!("{}:{path}", gh0st_core::askpass::SHIM_DIR)));
             env.push(("SUDO_ASKPASS", gh0st_core::askpass::HELPER.into()));
         }
@@ -4278,6 +4927,7 @@ impl Shell {
             cgroup: cgroup.as_deref(),
             env,
             keep_fd: go.as_ref().map(|(r, _)| r.as_raw_fd()),
+            parent_death: None,
         };
         let fb_path = self.display.device();
         let kb_path = self.input.path();
@@ -4311,7 +4961,7 @@ impl Shell {
                 self.display.resume();
                 self.full_flush = true;
                 self.sync_grab();
-                self.toast(format!("Couldn't open {}: {e}", app.entry.name));
+                self.toast(tr_args("Couldn't open {app}: {error}", &[("{app}", app.display_name()), ("{error}", &e.to_string())]));
                 return;
             }
         };
@@ -4341,14 +4991,14 @@ impl Shell {
         if self.debug {
             eprintln!(
                 "gh0st shell: started {} (pgid {pgid}) at {}",
-                app.entry.name,
+                app.display_name(),
                 now - self.t0
             );
         }
         let icon = self.entry_for(app).icon;
         self.tasks.add(Task {
             id: app.file.clone(),
-            name: app.entry.name.clone(),
+            name: app.display_name().to_owned(),
             icon,
             pgid,
             state: tasks::State::Front,
@@ -4367,7 +5017,12 @@ impl Shell {
             keeps_on: false,
             sound_parked: false,
             sandboxed,
+            root_compat,
+            opened: files.to_vec(),
             started: now,
+            closable: !(app.ours && app.entry.no_esc_close),
+            ours: app.ours,
+            in_use: false,
         });
         self.esc = EscHold::default();
         self.toast = None;
@@ -4396,7 +5051,7 @@ impl Shell {
                     }
                 }
             }
-            Err(Some(name)) => self.toast(format!("{name} can't be paused")),
+            Err(Some(name)) => self.toast(tr_arg("{name} can't be paused", "{name}", &name)),
             Err(None) => {}
         }
     }
@@ -4409,7 +5064,7 @@ impl Shell {
                 let at = self.card_of(&id);
                 self.open_switcher(Back::App(id), at);
             }
-            Err(Some(name)) => self.toast(format!("{name} can't be paused")),
+            Err(Some(name)) => self.toast(tr_arg("{name} can't be paused", "{name}", &name)),
             Err(None) => {}
         }
     }
@@ -4430,6 +5085,9 @@ impl Shell {
     }
 
     fn stop_front(&mut self, now: u64) -> Result<String, Option<String>> {
+        let root_prompt = self.prompts.current().is_some_and(|ask| {
+            matches!(ask.origin, Origin::Sudo(_) | Origin::RootRestart(_))
+        });
         if let Some(b) = self.banner.take() {
             self.spare = Some(b.hide(self.display.as_mut()));
         }
@@ -4443,7 +5101,7 @@ impl Shell {
         };
         // An app that declares it but never joined the link can't be told
         // to pause, so it runs behind only if the user said so.
-        let background = apps::runs_behind(&self.config, &t.id, t.background && t.linked);
+        let background = !root_prompt && apps::runs_behind(&self.config, &t.id, t.background && t.linked);
         if background {
             // An app on the link stops drawing and reading keys when told;
             // one that doesn't answer is guarded as before.
@@ -4553,6 +5211,8 @@ impl Shell {
         // Settings and stock apps may have changed config.json and the pins,
         // and the app may have installed or removed apps (the Store does).
         self.reload_config();
+        // Settings may have turned mounting on insert back on.
+        self.scan_drives();
         // And the volume and mute, which system sounds follow.
         if !self.sim {
             self.start_job(
@@ -4831,6 +5491,10 @@ impl Shell {
                     self.prompts.seen(now);
                     let ask = &ask;
                     let (icon, title) = prompt::bar(&ask.origin);
+                    let title = match &ask.kind {
+                        Kind::SudoCommand { app, .. } => app.as_str(),
+                        _ => title,
+                    };
                     let status = Status {
                         dock: &[],
                         front: None,
@@ -4855,7 +5519,7 @@ impl Shell {
                     dock: &[],
                     front: None,
                     icon: "bell",
-                    title: "Notifications",
+                    title: gh0st_core::i18n::tr("Notifications"),
                     ..status
                 };
                 self.panel
@@ -4866,7 +5530,7 @@ impl Shell {
                     dock: &[],
                     front: None,
                     icon: "power",
-                    title: "Power",
+                    title: gh0st_core::i18n::tr("Power"),
                     ..status
                 };
                 if let Some(p) = &self.power {
@@ -4917,6 +5581,11 @@ impl Shell {
                 let info = gh0st_ui::theme::Tone::Info;
                 widgets::toast(&mut self.canvas, &t, bottom, info, text, None);
             }
+        }
+        if self.screen == Screen::Home && self.power.is_none()
+            && let Some((x, y)) = self.pointer_pos
+        {
+            widgets::pointer(&mut self.canvas, x, y);
         }
         let drawn = Instant::now();
         let rows = if self.full_flush {
@@ -4978,7 +5647,7 @@ impl Shell {
             Warning::Countdown => (
                 "Battery critically low",
                 format!("{}%", self.battery.map(|b| b.percent).unwrap_or(0)),
-                format!("Shutting down in {} s", self.low.seconds_left(now)),
+                tr_arg("Shutting down in {count} s", "{count}", self.low.seconds_left(now)),
                 t.c.critical,
             ),
         };
@@ -5007,6 +5676,25 @@ impl Shell {
     }
 }
 
+fn my_uid() -> u32 {
+    // SAFETY: getuid has no failure mode.
+    unsafe { libc::getuid() }
+}
+
+/// Drops drive notices left from before a restart whose drive isn't mounted now.
+fn sweep_drive_notices(dir: &Path, keep: &[String]) {
+    let app = format!("{}.", crate::drives::APP);
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(tag) = name.strip_prefix(&app)
+            && tag.starts_with("drive-")
+            && !keep.iter().any(|key| key == tag)
+        {
+            let _ = notify::remove(dir, crate::drives::APP, tag);
+        }
+    }
+}
+
 /// `gh0st audio VERB [PGID]` as a child, since pactl can take a while.
 /// Says, as a notice that stays, that app `id` may have failed for want of
 /// what its sandbox keeps out. Enter opens Settings.
@@ -5022,8 +5710,8 @@ fn sandbox_hint(id: &str, name: &str) {
     let n = Notice {
         app: "settings".into(),
         tag: format!("sandbox-{tag}"),
-        title: format!("{name} closed as it opened"),
-        body: format!("Its sandbox may be why. Settings > Apps > {name} turns Isolation off."),
+        title: tr_arg("{name} closed as it opened", "{name}", name),
+        body: tr_arg("Its sandbox may be why. Settings > Apps > {name} turns Isolation off.", "{name}", &name),
         tone: notify::Tone::Warning,
         time: notify::now_secs(),
         ..Notice::default()
@@ -5182,37 +5870,47 @@ fn terminal_of(c: &Config) -> String {
         .to_string()
 }
 
-/// The system manager says "stopping" from the moment a shutdown or
-/// restart starts; the user manager stopping the shell may not. Asked over
-/// D-Bus from here: a child such as systemctl started now can die in the
-/// SIGTERM systemd sends the whole unit.
-fn system_stopping() -> bool {
-    use gh0st_dbus::{Conn, Message, Value};
-    let Ok(mut c) = Conn::system() else {
-        return false;
-    };
-    let m = Message::call(
-        "org.freedesktop.systemd1",
-        "/org/freedesktop/systemd1",
-        "org.freedesktop.DBus.Properties",
-        "Get",
-    )
-    .arg(Value::str("org.freedesktop.systemd1.Manager"))
-    .arg(Value::str("SystemState"));
-    c.call(m, 1000).is_ok_and(|r| {
-        r.body
-            .first()
-            .and_then(|v| v.inner().as_str())
-            .is_some_and(|s| s == "stopping")
-    })
-}
-
 /// Marks Wi-Fi as turned off by the dark, so a restarted shell turns it on.
 fn wifi_marker() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("gh0st-wifi-slept")
+}
+
+/// When Lock after starts counting: at the dark, unless an app of ours is
+/// in use away from the panel. Once apps are locked, use changes nothing.
+/// What an app's `lock` asks of the shell.
+#[derive(Debug, PartialEq)]
+enum LockAsk {
+    None,
+    /// An app is in front: it parks first, once the keys are up, as a
+    /// long Tab does.
+    OverApp,
+    Now,
+    /// The panel is dark, as while the TV is used from a mouse: locked
+    /// without lighting it.
+    InDark,
+}
+
+fn lock_asked(asked: bool, locked: bool, dark: bool, app_front: bool) -> LockAsk {
+    if !asked || locked {
+        LockAsk::None
+    } else if dark {
+        LockAsk::InDark
+    } else if app_front {
+        LockAsk::OverApp
+    } else {
+        LockAsk::Now
+    }
+}
+
+fn lock_start(dark_since: Option<u64>, in_use: bool, apps_locked: bool) -> Option<u64> {
+    if in_use && !apps_locked {
+        None
+    } else {
+        dark_since
+    }
 }
 
 /// Whether a wake finds the device locked: by hand or at start, or dark at
@@ -5290,13 +5988,14 @@ fn origin_id(o: &Origin) -> u64 {
 
 fn screenshot_message(r: std::io::Result<PathBuf>) -> String {
     match r {
-        Ok(p) => format!(
-            "Saved {}",
+        Ok(p) => tr_arg(
+            "Saved {name}",
+            "{name}",
             p.file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("screenshot")
         ),
-        Err(e) => format!("Screenshot failed: {e}"),
+        Err(e) => tr_arg("Screenshot failed: {error}", "{error}", e),
     }
 }
 
@@ -5326,6 +6025,35 @@ fn parse_volume(s: &str) -> Option<(u8, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_apps_lock_locks_once_over_the_app_or_at_once() {
+        assert_eq!(lock_asked(false, false, false, true), LockAsk::None);
+        assert_eq!(
+            lock_asked(true, true, false, true),
+            LockAsk::None,
+            "already locked"
+        );
+        assert_eq!(lock_asked(true, false, false, true), LockAsk::OverApp);
+        assert_eq!(lock_asked(true, false, false, false), LockAsk::Now);
+        // Dark, the TV used from a mouse: the commonest case.
+        assert_eq!(lock_asked(true, false, true, true), LockAsk::InDark);
+        assert_eq!(lock_asked(true, false, true, false), LockAsk::InDark);
+    }
+
+    #[test]
+    fn an_app_in_use_holds_the_lock_off_until_apps_are_locked() {
+        assert_eq!(lock_start(Some(100), false, false), Some(100));
+        assert_eq!(lock_start(Some(100), true, false), None);
+        assert!(!lock_due(
+            false,
+            lock_start(Some(0), true, false),
+            Some(1000),
+            99_999
+        ));
+        // Already locked in the dark: in use again can't undo it.
+        assert_eq!(lock_start(Some(100), true, true), Some(100));
+    }
 
     #[test]
     fn a_wake_locks_past_lock_after_only() {

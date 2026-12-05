@@ -5,8 +5,28 @@ set -euo pipefail
 dest=$1
 out=$CARGO_TARGET_DIR/aarch64-unknown-linux-musl/release
 pk=$SRC/packaging
+install -D -m 644 -t "$dest/usr/share/fonts/opentype/gh0st" \
+    "$SRC/assets/fonts/NotoSansSC-Regular.otf" "$SRC/assets/fonts/NotoSansSC-OFL.txt"
+install -D -m 644 -t "$dest/usr/share/fonts/truetype/gh0st" \
+    "$SRC/assets/fonts/ark-pixel-12px-monospaced-zh_hans.ttf" "$SRC/assets/fonts/ArkPixel-OFL.txt" \
+    "$SRC/assets/fonts/ZLabsRoundPix_16px_MS_CN.ttf" "$SRC/assets/fonts/ZLabsRoundPix-16-OFL.txt"
+install -D -m 644 -t "$dest/usr/share/gh0st/ime" \
+    "$SRC/assets/ime/pinyin.tsv" "$SRC/assets/ime/pinyin-initials.tsv" \
+    "$SRC/assets/ime/LICENSE" "$SRC/assets/ime/AUTHORS"
 install -D -m 755 "$out/gh0st" "$dest/usr/bin/gh0st"
 install -m 755 "$out/gh0st-settings" "$dest/usr/bin/gh0st-settings"
+install -D -m 644 "$pk/systemd/fb_load.service.d/gh0st.conf" \
+    "$dest/usr/lib/systemd/system/fb_load.service.d/gh0st.conf"
+install -m 644 -t "$dest/usr/lib/systemd/system" "$pk"/systemd/splash/*.service
+install -D -m 644 "$pk/systemd/splash/gh0st-panel.tmpfiles" "$dest/usr/lib/tmpfiles.d/gh0st-panel.conf"
+for action in halt poweroff; do
+    wants="$dest/usr/lib/systemd/system/$action.target.wants"
+    install -d "$wants"
+    ln -s ../gh0st-shutdown-splash@.service "$wants/gh0st-shutdown-splash@shutdown.service"
+done
+wants="$dest/usr/lib/systemd/system/reboot.target.wants"
+install -d "$wants"
+ln -s ../gh0st-shutdown-splash@.service "$wants/gh0st-shutdown-splash@restart.service"
 install -m 755 "$out/gh0st-update" "$dest/usr/bin/gh0st-update"
 install -m 755 "$out/gh0st-store" "$dest/usr/bin/gh0st-store"
 install -m 755 "$out/gh0st-keyring" "$dest/usr/bin/gh0st-keyring"
@@ -23,6 +43,7 @@ ln "$dest/usr/bin/gh0st" "$dest/usr/libexec/gh0st-helper"
 # sudo runs this for an app that asks for root. A hard link, so the shell
 # knows its own binary asks (docs/isolation.md, Root apps).
 ln "$dest/usr/bin/gh0st" "$dest/usr/libexec/gh0st-askpass"
+ln "$dest/usr/bin/gh0st" "$dest/usr/libexec/gh0st-root-request"
 install -D -m 755 "$pk/sudo/sudo" "$dest/usr/lib/gh0st/sudo/sudo"
 # sudo's PAM stack runs this before the password: an app the user allowed
 # root goes through without it. Root's alone, as pam_exec runs it.

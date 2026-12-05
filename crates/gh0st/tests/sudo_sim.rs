@@ -26,6 +26,28 @@ echo "askpass exit $?" >> "$SIM_DIR/log"
 sleep 3
 "#;
 
+const UNDECLARED_APP: &str = r#"#!/bin/bash
+if [ "${GH0ST_ROOT_COMPAT:-}" = 1 ]; then
+    echo compatibility >> "$SIM_DIR/log"
+    cd "$SIM_DIR"
+    exec -a sudo /usr/bin/python3 command.py
+fi
+echo normal >> "$SIM_DIR/log"
+"$SIM_DIR/gh0st-root-request" /usr/bin/true
+echo "discovery exit $?" >> "$SIM_DIR/log"
+sleep 5
+"#;
+
+const SIMULATED_SUDO: &str = r#"import os
+import subprocess
+import time
+with open("got", "w") as answer:
+    result = subprocess.run([os.path.join(os.environ["SIM_DIR"], "gh0st-askpass")], stdout=answer)
+with open("log", "a") as log:
+    print(f"askpass exit {result.returncode}", file=log)
+time.sleep(3)
+"#;
+
 struct Sim {
     dir: PathBuf,
 }
@@ -64,6 +86,23 @@ impl Sim {
         Sim { dir }
     }
 
+    fn undeclared(name: &str, language: &str) -> Sim {
+        let sim = Sim::new(name, "");
+        std::fs::write(sim.dir.join("rooty"), UNDECLARED_APP).unwrap();
+        std::fs::write(sim.dir.join("command.py"), SIMULATED_SUDO).unwrap();
+        std::os::unix::fs::symlink(
+            env!("CARGO_BIN_EXE_gh0st"),
+            sim.dir.join("gh0st-root-request"),
+        )
+        .unwrap();
+        std::fs::write(
+            sim.dir.join("home/.config/cardputerzero/config.json"),
+            format!(r#"{{"gh0st": {{"lock": {{"password": false}}, "language": "{language}"}}}}"#),
+        )
+        .unwrap();
+        sim
+    }
+
     /// Runs the shell over `keys`; returns what the helper printed, the
     /// app's log and the shell's.
     fn run(&self, keys: &str, codes: &str) -> (String, String, String) {
@@ -78,6 +117,7 @@ impl Sim {
             .env("GH0ST_ICON_ROOT", self.dir.join("icons"))
             .env("GH0ST_CHKPWD", self.dir.join("chkpwd"))
             .env("GH0ST_ASKPASS_SIM_APP", "rooty")
+            .env("GH0ST_ROOT_REQUEST_SIM_APP", "rooty")
             .env("GH0ST_LOG", "debug")
             .env("SIM_DIR", &self.dir)
             .env("CODES", codes)
@@ -144,4 +184,42 @@ fn an_app_that_doesnt_run_as_root_is_refused_without_a_prompt() {
     assert_eq!(got, "");
     assert!(log.contains("askpass exit 1"), "{log}");
     assert!(shell.contains("doesn't run as root"), "{shell}");
+}
+
+#[test]
+fn an_undeclared_app_can_restart_once_and_then_request_a_command() {
+    let s = Sim::undeclared("discover", "zh-CN");
+    let keys = format!("{OPEN}enter\n7\nwait 300\n5\nwait 2200\ntype nope\nenter\nwait 800\ntype 1234\nenter\nwait 1200\n");
+    let (got, log, shell) = s.run(&keys, "7 0");
+    assert_eq!(got, "1234\n", "{shell}\n{log}");
+    assert_eq!(log.lines().filter(|&line| line == "compatibility").count(), 1);
+    assert!(log.contains("askpass exit 0"), "{log}");
+    assert!(shell.contains("root compatibility restart approved for rooty"), "{shell}");
+}
+
+#[test]
+fn an_undeclared_app_stays_in_its_original_launch_when_refused() {
+    let s = Sim::undeclared("discover-refused", "en");
+    let (got, log, shell) = s.run(&format!("{OPEN}esc\nwait 1600\n"), "0");
+    assert!(got.is_empty(), "{got}");
+    assert!(log.contains("discovery exit 1"), "{shell}\n{log}");
+    assert!(!log.contains("compatibility"), "{log}");
+    assert!(shell.contains("root compatibility restart declined"), "{shell}");
+}
+
+#[test]
+fn a_blocked_app_cannot_ask_for_a_compatibility_restart() {
+    let s = Sim::undeclared("discover-blocked", "en");
+    let config = s.dir.join("home/.config/cardputerzero/config.json");
+    let mut config = gh0st_core::config::Config::load(&config);
+    config.set_bool(
+        &gh0st_core::apps::app_key("rooty.desktop", "root_compat_blocked"),
+        true,
+    );
+    config.save().unwrap();
+    let (got, log, shell) = s.run(&format!("{OPEN}5\nwait 1000\n"), "0");
+    assert!(got.is_empty(), "{got}");
+    assert!(log.contains("discovery exit 1"), "{shell}\n{log}");
+    assert!(!log.contains("compatibility"), "{log}");
+    assert!(!shell.contains("root compatibility restart approved"), "{shell}");
 }

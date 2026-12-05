@@ -1,5 +1,6 @@
 //! A run of pages the user walks in order, as first-boot setup is.
 
+use gh0st_core::i18n::tr;
 use crate::page::{Cx, Page, Request};
 use crate::ui::Ui;
 
@@ -31,7 +32,7 @@ type Maker = Box<dyn FnMut(&str) -> Option<Box<dyn Page>>>;
 /// struct Ask(String);
 ///
 /// impl Page for Ask {
-///     fn title(&self) -> &str { "Name" }
+///     fn title(&self) -> &str { tr("Name") }
 ///     fn context(&self) -> Option<&str> { Some(&self.0) }
 ///     fn draw(&self, ui: &mut Ui) { ui.text("Press Enter.") }
 ///     fn key(&mut self, key: Key, cx: &mut Cx) {
@@ -105,7 +106,12 @@ impl Steps {
         }
         let first = self.makers.iter().position(|m| m.1 == part).unwrap_or(i);
         let n = self.makers.iter().filter(|m| m.1 == part).count();
-        format!("{name} {} of {n}", i - first + 1)
+        let current = i - first + 1;
+        let name = tr(name);
+        gh0st_core::i18n::tr_args(
+            "{name} {current} of {total}",
+            &[("{name}", name), ("{current}", &current.to_string()), ("{total}", &n.to_string())],
+        )
     }
 
     /// Opens at step `i`, counting from 0, as when resuming after a power
@@ -160,7 +166,7 @@ impl Steps {
 
 impl Page for Steps {
     fn title(&self) -> &str {
-        self.parts.last().map_or("", String::as_str)
+        tr(self.parts.last().map_or("", String::as_str))
     }
 
     /// A step is always on top, so this shows only between two of them.

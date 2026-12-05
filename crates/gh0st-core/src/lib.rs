@@ -4,6 +4,9 @@
 // Release builds abort on a panic, and here a panic takes the screen with it.
 #![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
+/// Display name for this distribution.
+pub const OS_NAME: &str = "ZeroPage OS";
+
 pub mod apps;
 pub mod askpass;
 pub mod backlight;
@@ -13,12 +16,14 @@ pub mod child;
 pub mod config;
 pub mod debver;
 pub mod desktop;
+pub mod drives;
 pub mod esc;
 pub mod evdev;
 pub mod handlers;
 pub mod hid;
 pub mod hidgadget;
 pub mod hotspot;
+pub mod i18n;
 pub mod ident;
 pub mod job;
 pub mod keyring;
@@ -26,7 +31,9 @@ pub mod keys;
 pub mod link;
 pub mod mime;
 pub mod notify;
+pub mod panel_handoff;
 pub mod password;
+pub mod pointer;
 pub mod procfs;
 pub mod recent;
 pub mod rfkill;

@@ -1,6 +1,7 @@
 //! The worker as the page sees it: `gh0st-files --worker`, started on the
 //! first request, on a stream socket pair whose fd the page watches.
 
+use gh0st_core::i18n::tr_arg;
 use crate::engine::{Engine, Event, Id, Request};
 use crate::proto::{self, Conn};
 use std::collections::BTreeSet;
@@ -97,7 +98,7 @@ impl Engine for Child {
         }
         if self.conn.is_none() {
             if let Err(e) = self.start() {
-                self.fail_open(&format!("Couldn't start the worker: {e}"));
+                self.fail_open(&tr_arg("Couldn't start the worker: {e}", "{e}", &e));
                 return;
             }
         }

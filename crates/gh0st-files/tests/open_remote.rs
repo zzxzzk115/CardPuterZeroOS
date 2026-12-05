@@ -47,6 +47,7 @@ fn a_server_file_is_copied_then_opened_in_its_app() {
         data: Some(dir.join("data")),
         engine: Box::new(f),
         keyring: Keyring::over(None),
+        drives: gh0st_files::drives::Drives::none(),
         pick: None,
     }));
     d.frame();
@@ -80,6 +81,7 @@ fn a_server_file_is_copied_then_opened_in_its_app() {
         data: Some(dir.join("data")),
         engine: Box::new(f),
         keyring: Keyring::over(None),
+        drives: gh0st_files::drives::Drives::none(),
         pick: None,
     }));
     d.frame();

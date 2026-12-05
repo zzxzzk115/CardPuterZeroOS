@@ -1,0 +1,10 @@
+[Unit]
+Description=ZeroPage OS %i animation
+DefaultDependencies=no
+Before=shutdown.target umount.target
+
+[Service]
+# The shutdown transaction only waits for exec, never for a frame or
+# for the animation to exit. systemd-shutdown ends the process.
+Type=exec
+ExecStart=/usr/bin/gh0st splash --%i

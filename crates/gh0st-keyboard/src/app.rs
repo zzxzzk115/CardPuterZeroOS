@@ -426,7 +426,7 @@ pub trait Screen {
         "keyboard"
     }
     fn context(&self) -> Option<&str> {
-        Some(words::APP)
+        Some(gh0st_app::i18n::tr(words::APP))
     }
     fn about(&self) -> &str {
         ""
@@ -678,7 +678,7 @@ impl Page for App {
     }
 
     fn status(&self) -> Option<(&str, Tone)> {
-        (self.s.leds & 2 != 0 && self.s.live()).then_some((words::CAPS, Tone::Info))
+        (self.s.leds & 2 != 0 && self.s.live()).then_some((gh0st_core::i18n::tr(words::CAPS), Tone::Info))
     }
 
     fn bars(&self) -> Bars {

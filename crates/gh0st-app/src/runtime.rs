@@ -1,6 +1,7 @@
 //! The page stack and everything that drives it: keys, timers, jobs, the
 //! frame. The device loop, the sim and the test driver all feed this.
 
+use gh0st_core::i18n::tr_arg;
 use crate::bars::{Bars, Chip};
 use crate::command::{Commands, Step};
 use crate::dialog::{self, Answer, Dialog};
@@ -88,6 +89,8 @@ struct WatchEntry {
     out: Vec<u8>,
     /// False while the page holds reads: [`Cx::hold_reads`].
     reads: bool,
+    /// Wakes on POLLPRI, not POLLIN: [`Cx::watch_priority`].
+    priority: bool,
 }
 
 /// What the self-drawn top bar shows. Read at start and on the minute, and
@@ -231,6 +234,9 @@ pub(crate) struct Runtime {
     pub(crate) pick_log: Vec<(u64, usize, crate::portal::PickSpec)>,
     /// The app menu or Help, while one is open.
     overlay: Overlay,
+    pointer_pos: Option<(i32, i32)>,
+    pointer_press: Option<(i32, i32)>,
+    ime: crate::ime::Ime,
     /// Keys whose press the menu or a command took: their repeats and
     /// releases don't reach the page.
     taken: Vec<u16>,
@@ -240,6 +246,12 @@ pub(crate) struct Runtime {
     busy: Option<Busy>,
     /// The app asked to keep the screen on.
     pub awake: bool,
+    /// `inuse` as last sent.
+    pub in_use: bool,
+    /// How many times the page asked the device to lock: for tests.
+    pub lock_asks: u32,
+    /// And to unlock.
+    pub unlock_asks: u32,
     hold: Option<Hold>,
     /// A key whose hold has run: its repeats and release go nowhere, so
     /// they can't type into what the hold opened.
@@ -282,11 +294,17 @@ impl Runtime {
             portal_offline: false,
             pick_log: Vec::new(),
             overlay: Overlay::None,
+            pointer_pos: None,
+            pointer_press: None,
+            ime: crate::ime::Ime::default(),
             taken: Vec::new(),
             menu_last: None,
             toast: None,
             busy: None,
             awake: false,
+            in_use: false,
+            lock_asks: 0,
+            unlock_asks: 0,
             hold: None,
             spent: None,
             pressed: None,
@@ -301,6 +319,7 @@ impl Runtime {
     /// The test driver's virtual time: the clock ticks on its minutes.
     pub(crate) fn own_time(&mut self) {
         self.bar.own_minutes = true;
+        self.s.own_minutes = true;
     }
 
     /// Under `--sim` and in tests: no battery, as in the shell.
@@ -379,6 +398,23 @@ impl Runtime {
         }
     }
 
+    /// The device locked or unlocked: every page hears it.
+    /// The shell refused an unlock: every page hears it.
+    pub fn unlock_refused(&mut self, wait_ms: u64, now: u64) {
+        for i in (0..self.stack.len()).rev() {
+            self.call_quiet(i, now, |p, cx| p.unlock_refused(wait_ms, cx));
+        }
+    }
+
+    pub fn locked(&mut self, locked: bool, now: u64) {
+        if locked {
+            self.clear_pointer();
+        }
+        for i in (0..self.stack.len()).rev() {
+            self.call_quiet(i, now, |p, cx| p.locked(locked, cx));
+        }
+    }
+
     /// Hands `files` to the page on top.
     pub fn opened(&mut self, files: Vec<PathBuf>, now: u64) {
         let top = self.stack.len().saturating_sub(1);
@@ -420,6 +456,7 @@ impl Runtime {
         let Some(page) = self.stack.get_mut(i) else {
             return;
         };
+        self.s.now = now;
         f(page.as_mut(), &mut Cx { s: &mut self.s });
         self.apply(i, now);
     }
@@ -457,6 +494,7 @@ impl Runtime {
                     if self.quit {
                         continue;
                     }
+                    self.pointer_press = None;
                     self.stack.push(page);
                     let top = self.stack.len() - 1;
                     self.call(top, now, |p, cx| p.start(cx));
@@ -509,12 +547,13 @@ impl Runtime {
                         i.fill(0);
                     }
                 }
-                Request::Watch { id, fd } => self.watches.push(WatchEntry {
+                Request::Watch { id, fd, priority } => self.watches.push(WatchEntry {
                     id,
                     owner,
                     fd,
                     out: Vec::new(),
                     reads: true,
+                    priority,
                 }),
                 Request::Unwatch(id) => self.watches.retain(|w| w.id != id),
                 Request::HoldReads(id, hold) => {
@@ -540,6 +579,28 @@ impl Runtime {
                     }
                 }
                 Request::KeepAwake(_) => {}
+                Request::InUse(on) if on != self.in_use => {
+                    self.in_use = on;
+                    if let Some(l) = &self.link {
+                        l.send(&["inuse", if on { "1" } else { "0" }]);
+                    }
+                }
+                Request::InUse(_) => {}
+                Request::UnlockDevice(mut pw) => {
+                    self.unlock_asks += 1;
+                    if let Some(l) = &self.link {
+                        let field = gh0st_core::link::secret_field(&pw);
+                        l.send(&["unlock", &field]);
+                        field.into_bytes().fill(0);
+                    }
+                    pw.fill(0);
+                }
+                Request::LockDevice => {
+                    self.lock_asks += 1;
+                    if let Some(l) = &self.link {
+                        l.send(&["lock"]);
+                    }
+                }
                 Request::Open(name) => {
                     if let Some(l) = &self.link {
                         l.send(&["open", &name]);
@@ -614,6 +675,7 @@ impl Runtime {
                     // A question the work needs answered takes over.
                     self.busy = None;
                     self.s.asking = true;
+                    self.ime.clear();
                     self.overlay = Overlay::Dialog {
                         id,
                         owner,
@@ -677,6 +739,7 @@ impl Runtime {
             self.s.done = false;
             return false;
         }
+        self.pointer_press = None;
         self.overlay = Overlay::None;
         self.s.asking = false;
         self.menu_last = None;
@@ -732,12 +795,103 @@ impl Runtime {
 
     /// One evdev key event.
     pub fn raw_key(&mut self, code: u16, value: i32, now: u64) {
+        if value == 1 {
+            self.clear_pointer();
+        }
         let raw = self.stack.last().is_some_and(|p| p.raw_keys());
         self.kb.set_repeat_all(raw);
         if let Some(k) = self.kb.event(code, value, now) {
             self.key(&k, now);
         }
         self.check_cover(now);
+    }
+
+    fn clear_pointer(&mut self) {
+        self.pointer_press = None;
+        self.dirty |= self.pointer_pos.take().is_some();
+    }
+
+    pub fn pointer(&mut self, event: gh0st_core::pointer::Event, now: u64) {
+        use gh0st_core::pointer::Kind;
+        if self.paused || self.s.held || self.quit || !self.canvas.bounds().contains(event.x, event.y) {
+            return;
+        }
+        if event.kind == Kind::Cancel {
+            self.clear_pointer();
+            return;
+        }
+        let at = (event.x, event.y);
+        let cursor = event.cursor.then_some(at);
+        self.dirty |= self.pointer_pos != cursor;
+        self.pointer_pos = cursor;
+        let Some(top) = self.stack.len().checked_sub(1) else { return };
+        let busy = self.busy.as_ref().is_some_and(|b| b.shown);
+        let modal = busy || !matches!(self.overlay, Overlay::None) || self.ime.composing();
+        match event.kind {
+            Kind::Press if !modal => self.pointer_press = Some(at),
+            Kind::Release => {
+                if let Some(from) = self.pointer_press.take() && !modal {
+                    self.pointer_click(top, from, at, now);
+                }
+            }
+            Kind::Back => {
+                self.pointer_press = None;
+                self.pointer_key(keys_code::ESC, None, now);
+            }
+            Kind::Menu if !busy && !self.ime.composing() && self.top_bars().menu => {
+                self.pointer_press = None;
+                match self.overlay {
+                    Overlay::None => self.open_menu(top),
+                    Overlay::Menu(_) | Overlay::Help(_) => self.close_overlay(),
+                    Overlay::Dialog { .. } => {}
+                }
+            }
+            Kind::Wheel(steps) if !busy && !self.stack[top].raw_keys() => {
+                self.pointer_press = None;
+                let code = if steps > 0 { keys_code::DOWN } else { keys_code::UP };
+                for _ in 0..steps.unsigned_abs().min(8) {
+                    self.pointer_key(code, None, now);
+                }
+            }
+            _ => {}
+        }
+        self.check_cover(now);
+    }
+
+    fn pointer_click(&mut self, top: usize, from: (i32, i32), to: (i32, i32), now: u64) {
+        let bars = self.top_bars();
+        let t = &self.s.theme;
+        let chip_at = |(x, y): (i32, i32)| {
+            (bars.bottom && !bars.corner && y >= t.m.height - t.m.hint_h)
+                .then(|| t.m.softkey_x.iter().position(|cx| (x - cx).abs() < 25))
+                .flatten()
+        };
+        if let Some(slot) = chip_at(from).filter(|&slot| chip_at(to) == Some(slot))
+            && !self.stack[top].typing()
+        {
+            if slot == 4 && bars.menu {
+                self.open_menu(top);
+            } else if self.chips_of(top, &bars).get(slot).and_then(Option::as_ref)
+                .is_some_and(|chip| chip.runs_key() && !chip.hold)
+            {
+                self.pointer_key(5 + slot as u16, char::from_digit(4 + slot as u32, 10), now);
+            }
+            return;
+        }
+        let area = bars.content(t);
+        if area.contains(from.0, from.1) && area.contains(to.0, to.1) {
+            self.call(top, now, |page, cx| page.click(from, to, cx));
+        }
+    }
+
+    fn pointer_key(&mut self, code: u16, ch: Option<char>, now: u64) {
+        let mut key = gh0st_core::keys::Key {
+            code, ch, text: ch, state: State::Press, shift: false,
+            ctrl: false, alt: false, fn_: false,
+        };
+        self.key(&key, now);
+        key.state = State::Release;
+        self.key(&key, now);
     }
 
     /// Held keys that are due to repeat.
@@ -760,6 +914,7 @@ impl Runtime {
             return;
         }
         self.covered = true;
+        self.pointer_press = None;
         if let Some(top) = self.stack.len().checked_sub(1) {
             self.call_quiet(top, now, |p, cx| p.covered(cx));
         }
@@ -820,6 +975,9 @@ impl Runtime {
                 }
                 self.dirty = true;
             }
+            return;
+        }
+        if self.handle_pinyin(top, raw, now) {
             return;
         }
         if !matches!(self.overlay, Overlay::None) {
@@ -922,6 +1080,53 @@ impl Runtime {
                 self.call(top, now, |p, cx| p.key(k, cx));
             }
         }
+    }
+
+    fn can_type_pinyin(&self, top: usize) -> bool {
+        match &self.overlay {
+            Overlay::None => self.stack[top].pinyin_input(),
+            Overlay::Dialog { d, .. } => d.field.as_ref().is_some_and(|f| !f.secret),
+            _ => false,
+        }
+    }
+
+    fn handle_pinyin(&mut self, top: usize, raw: &gh0st_core::keys::Key, now: u64) -> bool {
+        use crate::ime::Input;
+        if !self.can_type_pinyin(top) {
+            self.ime.clear();
+            return false;
+        }
+        self.ime.set_scheme(crate::PinyinScheme::of(self.s.settings.config()));
+        match self.ime.key(raw) {
+            Input::Pass => return false,
+            Input::Handled => {
+                if self.ime.composing()
+                    && self.toast.as_ref().is_some_and(|toast| toast.text == self.ime.indicator())
+                {
+                    self.toast = None;
+                }
+            }
+            Input::Toggled(label) => {
+                self.spent = Some(raw.code);
+                if !self.top_bars().top {
+                    self.show_toast(label.into(), Tone::Info, now);
+                }
+            }
+            Input::Unavailable => {
+                self.spent = Some(raw.code);
+                self.show_toast("Pinyin unavailable".into(), Tone::Info, now);
+            }
+            Input::Commit(text) => {
+                self.spent = Some(raw.code);
+                if let Overlay::Dialog { d, .. } = &mut self.overlay {
+                    d.paste(&text);
+                } else {
+                    self.call(top, now, |p, cx| p.insert_pinyin(&text, cx));
+                }
+            }
+        }
+        self.dirty = true;
+        true
     }
 
     /// A key's sound: none on a quiet page or a raw-key one.
@@ -1036,7 +1241,7 @@ impl Runtime {
             return;
         }
         if let (Held::Dialog, Overlay::Dialog { d, .. }) = (h.what, &self.overlay) {
-            let say = format!("Hold to {}", d.held_word().unwrap_or(&d.yes));
+            let say = tr_arg("Hold to {action}", "{action}", gh0st_core::i18n::tr(d.held_word().unwrap_or(&d.yes)));
             self.show_toast(say, Tone::Info, now);
         }
         if let Held::Chip(n) = h.what {
@@ -1046,7 +1251,11 @@ impl Runtime {
                 .as_ref()
                 .map(|c| c.word.to_lowercase())
                 .unwrap_or_default();
-            self.show_toast(format!("Hold to {word}"), Tone::Info, now);
+            self.show_toast(
+                tr_arg("Hold to {action}", "{action}", gh0st_core::i18n::tr(&word)),
+                Tone::Info,
+                now,
+            );
         }
         self.dirty = true;
     }
@@ -1106,15 +1315,25 @@ impl Runtime {
         } else {
             "Back"
         };
-        let keys = vec![
-            ("Esc".into(), back.into()),
-            ("Enter".into(), "Open, or the main thing".into()),
+        let keys_for = |key: &str, default: &str| {
+            let label = bars.hints
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map_or(default, |(_, label)| label.as_str());
+            (key.to_string(), label.to_string())
+        };
+        let mut keys = vec![
+            keys_for("Esc", back),
+            keys_for("Enter", "Open, or the main thing"),
         ];
+        if self.stack.get(i).is_some_and(|p| p.pinyin_input()) {
+            keys.push(("Ctrl+Space".into(), "Switch input method".into()));
+        }
         let listed: Vec<&crate::command::Command> = cmds.iter().collect();
         let t = &self.s.theme;
         let about = self.stack.get(i).map(|p| p.about()).unwrap_or("");
         let w = t.m.width - 2 * t.m.margin - t.m.scrollbar_w - 18;
-        let about = crate::ui::wrap(t.f.small, about, w);
+        let about = crate::ui::wrap(t.f.small, gh0st_core::i18n::tr(about), w);
         Sheet::new(about, under, keys, listed.into_iter(), menu)
     }
 
@@ -1140,6 +1359,7 @@ impl Runtime {
     }
 
     fn close_overlay(&mut self) {
+        self.ime.clear();
         let overlay = std::mem::replace(&mut self.overlay, Overlay::None);
         let menu = match overlay {
             Overlay::Menu(m) => Some(m),
@@ -1290,14 +1510,20 @@ impl Runtime {
             .collect()
     }
 
-    /// Watched fds for poll: id, fd, and whether output waits for room.
-    /// Watched fds to poll: id, fd, read, write. One whose reads are held
-    /// and with nothing to write is left out, so its hangup wakes nothing.
-    pub fn watch_fds(&self) -> Vec<(u64, RawFd, bool, bool)> {
+    /// Watched fds to poll, with their ids. One whose reads are held and
+    /// with nothing to write is left out, so its hangup wakes nothing.
+    pub fn watch_fds(&self) -> Vec<(u64, libc::pollfd)> {
         self.watches
             .iter()
             .filter(|w| w.reads || !w.out.is_empty())
-            .map(|w| (w.id, w.fd, w.reads, !w.out.is_empty()))
+            .map(|w| {
+                let mut f =
+                    gh0st_core::rt::pollfd_rw(w.fd, w.reads && !w.priority, !w.out.is_empty());
+                if w.reads && w.priority {
+                    f.events |= gh0st_core::rt::pollfd_priority(w.fd).events;
+                }
+                (w.id, f)
+            })
             .collect()
     }
 
@@ -1328,6 +1554,8 @@ impl Runtime {
 
     /// Another app or the shell is in front: no keys, no frames.
     pub fn pause_input(&mut self, now: u64) {
+        self.clear_pointer();
+        self.ime.clear();
         // A dialog waits for its answer; the menu and Help close.
         if !matches!(self.overlay, Overlay::Dialog { .. }) {
             self.overlay = Overlay::None;
@@ -1567,6 +1795,11 @@ impl Runtime {
         let full = self.canvas.bounds();
         self.canvas.set_clip(full);
         let top = self.stack.len() - 1;
+        let can_type_pinyin = self.can_type_pinyin(top);
+        if can_type_pinyin {
+            self.ime.set_scheme(crate::PinyinScheme::of(self.s.settings.config()));
+            self.ime.draw(&mut self.canvas, &t, area);
+        }
         let root = &self.stack[0];
         if bars.top {
             let icon = match page.icon() {
@@ -1594,7 +1827,10 @@ impl Runtime {
                 bluetooth: self.bar.bluetooth,
                 notices: 0,
             };
-            widgets::status_bar(&mut self.canvas, &t, &s);
+            let input_mode = can_type_pinyin.then(|| {
+                (gh0st_core::i18n::tr(self.ime.indicator()), self.ime.enabled())
+            });
+            widgets::status_bar_with_input(&mut self.canvas, &t, &s, input_mode);
         }
         let none = widgets::Chip::default();
         let menu = |look| widgets::Chip {
@@ -1603,6 +1839,12 @@ impl Runtime {
             look,
         };
         let bottom = bars.bottom || !matches!(self.overlay, Overlay::None);
+        let composing = can_type_pinyin && self.ime.composing();
+        let label_pinyin_cancel = |hints: &mut [Hint<'_>]| {
+            if composing && let Some(esc) = hints.iter_mut().find(|hint| hint.key == "Esc") {
+                esc.label = gh0st_core::i18n::tr("Cancel Pinyin composition");
+            }
+        };
         match &self.overlay {
             Overlay::Menu(_) => {
                 let chips = [none, none, none, none, menu(Look::On)];
@@ -1613,11 +1855,12 @@ impl Runtime {
                 widgets::action_bar(&mut self.canvas, &t, &chips);
             }
             Overlay::Dialog { d, .. } if d.typing() => {
-                let h: Vec<Hint> = d
+                let mut h: Vec<Hint> = d
                     .hints()
                     .into_iter()
                     .map(|(key, label)| Hint { key, label })
                     .collect();
+                label_pinyin_cancel(&mut h);
                 widgets::hint_bar(&mut self.canvas, &t, &h, None);
             }
             Overlay::Dialog { d, .. } => {
@@ -1671,8 +1914,9 @@ impl Runtime {
                         },
                     ];
                 }
+                label_pinyin_cancel(&mut h);
                 let help = Hint {
-                    key: "Fn h",
+                    key: "Fn H",
                     label: "help",
                 };
                 widgets::hint_bar(&mut self.canvas, &t, &h, Some(help));
@@ -1731,6 +1975,9 @@ impl Runtime {
                 .filter(|h| h.what == Held::Exit)
                 .map(|h| h.pc);
             widgets::toast(&mut self.canvas, &t, foot, toast.tone, &toast.text, held);
+        }
+        if let Some((x, y)) = self.pointer_pos {
+            widgets::pointer(&mut self.canvas, x, y);
         }
     }
 }
@@ -2338,6 +2585,7 @@ mod tests {
             fd: fds[1],
             out: Vec::new(),
             reads: true,
+            priority: false,
         };
         let chunk = vec![b'x'; 64 * 1024];
         for _ in 0..64 {

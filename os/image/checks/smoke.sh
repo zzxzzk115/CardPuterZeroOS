@@ -83,9 +83,8 @@ else
 fi
 expect "system reached multi-user" 'Reached target multi-user.target'
 # Failures QEMU causes are expected: no keyboard for gh0st and setup, no
-# panel for fb_load, which waits for it until its timeout. Any other failed
-# unit is not.
-other=$(grep -E 'Failed to start|failed with result' "$s/journal.txt" | grep -vE '(gh0st|gh0st-setup|fb_load).service' | head -5)
+# panel for fb_load or the optional boot animation. Flag other failed units.
+other=$(grep -E 'Failed to start|failed with result' "$s/journal.txt" | grep -vE '(gh0st|gh0st-setup|gh0st-boot-splash|fb_load).service' | head -5)
 if [ -z "$other" ]; then printf 'ok    no failed units beyond what QEMU lacks\n'; else printf 'FAIL  failed units:\n%s\n' "$other"; fails=$((fails + 1)); fi
 echo
 grep -E 'Startup finished in .*\(kernel\)' "$s/journal.txt" | head -1 | sed 's/.*Startup/QEMU: startup/'

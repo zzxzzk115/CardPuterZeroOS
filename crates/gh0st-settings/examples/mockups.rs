@@ -103,6 +103,7 @@ fn sample_state() -> State {
         // RaspyJack runs as root, allowed without the password.
         exempt: (file == "raspyjack.desktop").then_some(gh0st_core::apps::Exempt::Root),
         root: (file == "raspyjack.desktop").then_some(true),
+        root_compat_blocked: false,
         // An input method is installed: Music shows its switch.
         input_methods: file == "music.desktop",
     };
@@ -170,6 +171,11 @@ fn sample_state() -> State {
             active: true,
             current: "192.168.1.42/24".into(),
         }),
+        wifi_qr: Some(Ok((
+            "HomeNet".into(),
+            "example123".into(),
+            "WIFI:T:WPA;S:HomeNet;P:example123;H:false;;".into(),
+        ))),
         networks: vec![
             net("HomeNet", 3, true, true, true),
             net("Office-5G", 4, true, false, false),
@@ -434,7 +440,13 @@ fn scenes(palette: theme::Palette, all: bool) -> Vec<(&'static str, Canvas)> {
             masked: true,
             secret: true,
         };
-        let mut scenes: Vec<(&str, Canvas)> = vec![("root", scene(&t, &st, PageId::Root, 0, None))];
+        let mut scenes: Vec<(&str, Canvas)> = vec![
+            ("root", scene(&t, &st, PageId::Root, 0, None)),
+            (
+                "wifi-qr",
+                scene(&t, &st, PageId::WifiQr("HomeNet".into()), 0, None),
+            ),
+        ];
         if all || palette.name == "Mint" {
             let s = |id, sel| scene(&t, &st, id, sel, None);
             scenes.extend([
@@ -507,6 +519,8 @@ fn scenes(palette: theme::Palette, all: bool) -> Vec<(&'static str, Canvas)> {
                     scene(&t, &st, PageId::Network, 1, None)
                 }),
                 ("connection", s(PageId::Conn("HomeNet".into()), 1)),
+                ("saved-wifi", s(PageId::SavedWifi, 0)),
+                ("wifi-share-option", s(PageId::Conn("HomeNet".into()), 7)),
                 ("wifi-end", s(PageId::Wifi, 6)),
                 ("hotspot", s(PageId::Hotspot, 0)),
                 (

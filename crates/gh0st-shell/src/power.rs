@@ -21,22 +21,17 @@ const BODY: &str = "Open apps close first. To power off, turn the side switch of
 /// restarting or shutting down. Only the side switch cuts the power, so a
 /// shutdown the shell started (a flat battery) asks for it.
 pub fn bye(c: &mut Canvas, t: &Theme, restart: bool, ask_switch: bool) {
-    let screen = c.bounds();
-    c.clear(screen, t.c.bg);
-    let m = widgets::Message {
-        icon: widgets::LOGO,
-        tone: Some(gh0st_ui::theme::Tone::Info),
-        text: "Gh0st OS",
-        note: if restart {
-            "Restarting\u{2026}"
-        } else if ask_switch {
-            "Shutting down.\nThen turn the side switch off."
-        } else {
-            "Shutting down\u{2026}"
-        },
-        keys: &[],
-    };
-    widgets::message(c, t, screen, &m);
+    crate::splash::draw(c, t, bye_note(restart, ask_switch));
+}
+
+pub(crate) fn bye_note(restart: bool, ask_switch: bool) -> &'static str {
+    if restart {
+        "Restarting\u{2026}"
+    } else if ask_switch {
+        "Shutting down.\nThen turn the side switch off."
+    } else {
+        "Shutting down\u{2026}"
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -102,7 +97,7 @@ impl Power {
         let area = widgets::body(t);
         let w = t.m.width - 2 * t.m.dialog_margin;
         let inner = w - 2 * t.m.card_inset;
-        let lines = crate::prompt::wrap(t.f.small, BODY, inner, 3);
+        let lines = crate::prompt::wrap(t.f.small, gh0st_core::i18n::tr(BODY), inner, 3);
         let body_h = lines.len() as i32 * t.m.line_h + t.m.card_gap + t.m.pill_h;
         let h = widgets::card_h(t, body_h);
         let room_h = t.m.height - t.m.hint_h - area.y;

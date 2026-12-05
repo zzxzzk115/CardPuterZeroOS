@@ -18,17 +18,14 @@ pub fn state_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(STATE_DIR))
 }
 
-/// The edge suite's source. The channel is edge while it exists.
-pub const EDGE_SOURCES: &str = "/etc/apt/sources.list.d/gh0st-edge.sources";
+const SYSTEM_SOURCE: &str = "/etc/apt/sources.list.d/zeropage.sources";
 
-/// The channel as set now, from the edge source, or `$GH0ST_UPDATE_EDGE`
-/// in tests and the sim. The last check's channel may be stale: a change
-/// starts a check, which can wait on apt or fail.
+/// The configured ZeroPage feed or Debian-only updates.
 pub fn channel_now() -> String {
-    let path = std::env::var_os("GH0ST_UPDATE_EDGE")
+    let path = std::env::var_os("GH0ST_UPDATE_FEED")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(EDGE_SOURCES));
-    if path.exists() { "edge" } else { "stable" }.into()
+        .unwrap_or_else(|| PathBuf::from(SYSTEM_SOURCE));
+    if path.is_file() { "zeropage" } else { "debian" }.into()
 }
 
 /// The run folder, or `$GH0ST_UPDATE_RUN`.
@@ -113,7 +110,7 @@ impl Group {
     /// From apt's origin: `Gh0st`, `Debian-Security`, `Debian`.
     pub fn of_origin(origin: &str) -> Group {
         match origin {
-            "Gh0st" => Group::Gh0st,
+            "ZeroPage" | "Gh0st" => Group::Gh0st,
             "Debian-Security" => Group::Security,
             _ => Group::System,
         }
@@ -232,7 +229,7 @@ pub struct State {
     pub outcome: Outcome,
     /// What went wrong, in words for the user.
     pub why: String,
-    /// `stable` or `edge`.
+    /// `debian` or `zeropage`.
     pub channel: String,
     pub packages: Vec<Package>,
     /// Hosts of sources the last check went on without: added by someone
@@ -255,6 +252,61 @@ pub struct State {
 }
 
 impl State {
+    pub const NOTICE_APP: &str = "gh0st-update";
+    pub const NOTICE_TAG: &str = "updates";
+
+    pub fn notice(&self) -> Option<crate::notify::Notice> {
+        use crate::i18n::{tr, tr_arg};
+        use crate::notify::{Notice, Tone};
+
+        let mut notice = Notice {
+            app: Self::NOTICE_APP.into(),
+            tag: Self::NOTICE_TAG.into(),
+            open: "update".into(),
+            ..Notice::default()
+        };
+        if self.restart != Restart::None {
+            notice.title = tr("Restart to finish updating").into();
+            notice.body = tr(match self.restart {
+                Restart::Device => "The new kernel and system start then",
+                _ => "ZeroPage OS restarts. Open apps close",
+            })
+            .into();
+            notice.tone = Tone::Warning;
+            return Some(notice);
+        }
+        if self.packages.is_empty() {
+            return None;
+        }
+        let count = self.packages.len();
+        notice.count = count as u32;
+        notice.title = if count == 1 {
+            tr("1 update ready").into()
+        } else {
+            tr_arg("{count} updates ready", "{count}", count)
+        };
+        let mut parts = Vec::new();
+        if let Some(package) = self.packages.iter().find(|p| p.name == "gh0st") {
+            let version = package.to.split_once('+').map_or(package.to.as_str(), |(v, _)| v);
+            parts.push(format!("{} {version}", crate::OS_NAME));
+        }
+        if self.kernel() {
+            parts.push(tr("new kernel").into());
+        }
+        match self.count(Group::Security) {
+            0 => {}
+            1 => parts.push(tr("1 security fix").into()),
+            n => parts.push(tr_arg("{count} security fixes", "{count}", n)),
+        }
+        let size = size_text(self.download());
+        notice.body = if parts.is_empty() {
+            size
+        } else {
+            format!("{} · {size}", parts.join(tr(", ")))
+        };
+        Some(notice)
+    }
+
     pub fn path() -> PathBuf {
         state_dir().join("state")
     }
@@ -576,7 +628,7 @@ pub fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
 
 /// The channel's name for the user.
 pub fn channel_name(c: &str) -> &'static str {
-    if c == "edge" { "Edge" } else { "Stable" }
+    crate::i18n::tr(if c == "zeropage" { "ZeroPage and Debian" } else { "Debian only" })
 }
 
 /// "34 MB", "820 kB": a size for the user, in decimal units as apt shows.

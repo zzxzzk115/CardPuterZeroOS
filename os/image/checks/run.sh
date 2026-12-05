@@ -96,6 +96,11 @@ if grep -q 'system-connections/.' "$list"; then bad "Wi-Fi profiles in the image
 
 # First-boot setup makes the user: its marker, no UID 1000 yet, root locked.
 if grep -qE ' \./var/lib/gh0st/setup$' "$list"; then ok "setup's marker present"; else bad "no setup marker"; fi
+if grep -qE ' \./var/lib/gh0st/setup\.state$' "$list"; then
+    bad "saved setup state in the image"
+else
+    ok "setup starts from the welcome language picker"
+fi
 if tar -xOf "$build/rootfs.tar" ./etc/passwd | awk -F: '$3 == 1000 {f = 1} END {exit !f}'; then
     bad "a UID 1000 user in the image"
 else
@@ -126,6 +131,58 @@ tree=$build/tree
 rm -rf "$tree"
 mkdir -p "$tree"
 tar -xf "$build/rootfs.tar" -C "$tree"
+
+if grep -Fxq 'ExecStart=/usr/sbin/fb_load' "$tree/usr/lib/systemd/system/fb_load.service.d/gh0st.conf"; then
+    ok "boot service keeps the vendor LCD initialization"
+else
+    bad "boot service does not retain the vendor LCD initialization"
+fi
+units=$tree/usr/lib/systemd/system
+if grep -Fxq 'Wants=gh0st-boot-splash.service' "$units/fb_load.service.d/gh0st.conf" &&
+   ! grep -q '^ExecStartPost=' "$units/fb_load.service.d/gh0st.conf" &&
+   grep -q '^After=fb_load.service ' "$units/gh0st-boot-splash.service" &&
+   grep -Fxq 'Type=exec' "$units/gh0st-shutdown-splash@.service" &&
+   [ -f "$units/poweroff.target.wants/gh0st-shutdown-splash@shutdown.service" ] &&
+   [ -f "$units/halt.target.wants/gh0st-shutdown-splash@shutdown.service" ] &&
+   [ -f "$units/reboot.target.wants/gh0st-shutdown-splash@restart.service" ] &&
+   [ -f "$tree/usr/lib/tmpfiles.d/gh0st-panel.conf" ]; then
+    ok "boot and shutdown animations are independent of UI and shutdown completion"
+else
+    bad "boot or shutdown animation handoff is missing"
+fi
+
+locale=$tree/usr/share/gh0st/locale
+if grep -Fxq '# ZeroPage locale 1 en' "$locale/en.tsv" &&
+   grep -Fxq '# ZeroPage locale 1 zh-CN' "$locale/zh-CN.tsv" &&
+   [ -s "$locale/CLDR-LICENSE.txt" ]; then
+    ok "both runtime language packs present"
+else
+    bad "missing or incompatible runtime language pack"
+fi
+
+fonts=$tree/usr/share/fonts
+if [ -s "$fonts/truetype/gh0st/ark-pixel-12px-monospaced-zh_hans.ttf" ] &&
+   [ -s "$fonts/truetype/gh0st/ZLabsRoundPix_16px_MS_CN.ttf" ] &&
+   [ -s "$fonts/opentype/gh0st/NotoSansSC-Regular.otf" ]; then
+    ok "Simplified Chinese pixel fonts and fallback present"
+else
+    bad "missing a Simplified Chinese font"
+fi
+if [ -s "$tree/usr/share/gh0st/ime/pinyin.tsv" ] &&
+   [ -s "$tree/usr/share/gh0st/ime/pinyin-initials.tsv" ]; then
+    ok "full Pinyin and initials dictionaries present"
+else
+    bad "missing a Pinyin dictionary"
+fi
+
+if [ ! -e "$tree/etc/apt/sources.list.d/gh0st.sources" ] &&
+   [ ! -e "$tree/etc/apt/sources.list.d/gh0st-edge.sources" ] &&
+   grep -q '^Pin: release o=Gh0st$' "$tree/etc/apt/preferences.d/zeropage-upstream.pref" &&
+   [ -f "$tree/usr/share/keyrings/gh0st-archive-keyring.pgp" ]; then
+    ok "Gh0st OS package sources disabled and Store signing key present"
+else
+    bad "wrong ZeroPage package source policy"
+fi
 
 for f in /usr/bin/pkexec /usr/bin/sudo /usr/sbin/unix_chkpwd; do
     [ -e "$tree$f" ] && stat -c '%A %U:%G %n' "$tree$f" | sed "s|$tree||"

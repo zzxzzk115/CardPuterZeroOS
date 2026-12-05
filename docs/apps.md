@@ -16,7 +16,8 @@ launcher ships.
 - It reads these keys: `Name`, `Exec`, `Icon`, `Comment`, `TryExec`,
   `Terminal`, `Sysplause`, `Hidden`, `NoDisplay`, `MimeType`, `Type` (which
   must be `Application`), and our own `X-Gh0st-Background` (see Pausing)
-  and `X-Gh0st-Sandbox`, which only our own apps may use (`isolation.md`).
+  and `X-Gh0st-Sandbox` and `X-Gh0st-Closable`, which only our own apps
+  may use (`isolation.md`, Leaving).
 - `Hidden=true` drops the entry. `NoDisplay=true` keeps it off home and
   Settings > Apps, but it may still open files.
 - `Exec` follows the stock rule. It contains no `| & ; < > $ \` or backtick,
@@ -143,6 +144,11 @@ Each packet carries one message, in UTF-8. Tabs separate the fields:
 - **Version 2** messages may be 8 KB. A version 1 peer reads 512 bytes, so
   each side sends `open` and anything longer only once the other said
   `hello 2`. A message too long is never cut: it is not sent.
+- **Version 3** adds `lock`, sent only to an app that said `hello 3`, and
+  `inuse` from the app.
+- **Version 4** adds handheld pointer reports for an app that says
+  `hello 4`. The shell sends them to the foreground app alone. HDMI
+  desktop sessions receive pointer input through their own Wayland path.
 - **A path** is one field, with `%XX` for `%`, control bytes and bytes that
   are not UTF-8, so tabs and newlines in a name survive.
 
@@ -150,8 +156,11 @@ App to shell:
 
 | Message | Meaning |
 |---|---|
-| `hello` `2` | The app speaks the link, version 2. Without it the shell treats the app as stock |
+| `hello` `4` | The app speaks the link, at that version. Without it the shell treats the app as stock |
 | `paused` | The answer to `pause`: the app draws nothing and reads no keys now |
+| `inuse` `1` or `0` | The user is at the app away from the panel (the Desktop's TV): the device doesn't lock while it holds, though the panel may go dark. Our own apps only; `0` starts the Lock after count again |
+| `lock` | Lock the device, as a long Tab does; with an app in front it parks first. Our own apps only: the Desktop's Lock on the TV |
+| `unlock` HEX | A password typed past the panel, as on the Desktop's TV, hex-encoded: the shell checks it as its lock screen does, the try count and waits included, and wipes it. Our own apps only. A wrong one, or one too early, gets `unlock-refused` |
 | `toast` text | A short message above the bottom bar for 1.5 s. Not shown while the device is locked |
 | `awake` `1` or `0` | Keep the screen on while the app is in front, for a player or a clock. `0` lets it go dark again |
 | `open` name | Bring up app `name` (its desktop file stem, or the program its `Exec` runs). Only the app in front may ask. It pauses, and comes back when `name` closes |
@@ -164,12 +173,15 @@ Shell to app:
 
 | Message | Meaning |
 |---|---|
-| `hello` `2` | The protocol version, sent first |
+| `hello` `4` | The protocol version, sent first |
 | `open` path | Open this file: another app opened it here. The app is in front |
 | `action` tag id | Action `id` of this app's notice `tag` was picked in the notifications |
 | `lowmem` level | Memory is short: 50 low, 100 medium, 255 critical. Drop caches. Sent to every linked app, in front or behind |
+| `lock` `1` or `0` | The device locked or unlocked: at the lock screen, or once a dark outlasts Lock after. Sent to every app on version 3, in front or behind: hide what shows past the panel |
+| `unlock-refused` SECONDS | The app's `unlock` failed: wrong, or the next try counts after SECONDS |
 | `pause` | The app runs behind now. Stop drawing, close the keyboard, answer `paused` |
 | `resume` | The app is in front again. Open the keyboard and draw all of the screen |
+| `pointer` KIND X Y CURSOR STEPS | Handheld coordinates in pixels, with `move`, `press`, `release`, `cancel`, `wheel`, `menu` or `back`. CURSOR is 1 for devices that show the arrow. STEPS is zero except for the signed wheel count, where positive scrolls down. Cancel ends a gesture without clicking. |
 
 ### Rules
 
@@ -384,6 +396,9 @@ the same.
 - For an app that doesn't answer, the shell shows a banner at 1.5 s, sends
   SIGTERM to the group at 3 s, and SIGKILL 3 s later. Apps should exit
   cleanly on SIGTERM.
+- An app of ours with `X-Gh0st-Closable=false` gets neither: the Desktop
+  passes Esc on to the TV, where a long Esc is an app's. It closes from
+  the switcher.
 - The shell repaints the whole panel when the app is gone, and when it is
   paused.
 

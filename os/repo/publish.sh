@@ -12,6 +12,9 @@
 #               there. Unset: an empty repo.
 #   REPO_KEY    The armored secret signing key. Unset: GNUPGHOME already
 #               holds it.
+#   REPO_SIGNING_PASSPHRASE  Optional passphrase for the signing key.
+#   REPO_ORIGIN, REPO_SIGNER   The ZeroPage wrapper sets the origin and
+#               selects the full fingerprint of its own archive key.
 #   REPO_KEEP   Versions kept per package per suite (2).
 #   REPO_DAYS   Days until Valid-Until (30).
 #   REPO_MAX_MB Fail when the site grows past this (800).
@@ -34,9 +37,19 @@ days=${REPO_DAYS:-30}
 max_mb=${REPO_MAX_MB:-800}
 suites=(stable edge)
 arch=arm64
+origin=${REPO_ORIGIN:-Gh0st}
 
 log() { printf '== %s\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+case $origin in
+    Gh0st) product="Gh0st OS"; keyring=gh0st-archive-keyring.pgp ;;
+    ZeroPage)
+        product="ZeroPage OS"
+        keyring=zeropage-archive-keyring.pgp
+        [[ ${REPO_SIGNER:-} =~ ^[[:xdigit:]]{40}$ ]] || die "ZeroPage requires a signing fingerprint"
+        ;;
+    *) die "unsupported origin $origin" ;;
+esac
 
 mkdir -p "$site"
 site=$(cd "$site" && pwd)
@@ -46,7 +59,11 @@ trap 'rm -rf "$tmp"' EXIT
 index() { echo "dists/$1/main/binary-$arch"; }
 
 fetch() {
-    curl -fsSL --retry 3 -o "$2" "$1"
+    if [[ $1 == file://* ]]; then
+        cp -- "${1#file://}" "$2"
+    else
+        curl -fsSL --retry 3 -o "$2" "$1"
+    fi
 }
 
 # A suite's live index into $2. Returns 1 only when the site says it isn't
@@ -196,8 +213,8 @@ for s in "${suites[@]}"; do
 
     rel=$site/dists/$s/Release
     {
-        echo "Origin: Gh0st"
-        echo "Label: Gh0st"
+        echo "Origin: $origin"
+        echo "Label: $origin"
         echo "Suite: $s"
         echo "Codename: $s"
         echo "Date: $(date -u -d "@$now" '+%a, %d %b %Y %H:%M:%S UTC')"
@@ -205,7 +222,7 @@ for s in "${suites[@]}"; do
         echo "Architectures: $arch"
         echo "Components: main"
         echo "Acquire-By-Hash: yes"
-        echo "Description: Gh0st OS $s"
+        echo "Description: $product $s"
         echo "SHA256:"
         for f in Packages Packages.xz; do
             p=$dir/$f
@@ -223,20 +240,28 @@ if [ -n "${REPO_KEY:-}" ]; then
     printf '%s\n' "$REPO_KEY" | gpg --batch --quiet --import
 fi
 gpg=(gpg --batch --yes --quiet --pinentry-mode loopback --digest-algo SHA512)
+[ -z "${REPO_SIGNER:-}" ] || gpg+=(--local-user "$REPO_SIGNER")
+sign() {
+    if [[ -n ${REPO_SIGNING_PASSPHRASE:-} ]]; then
+        "${gpg[@]}" --passphrase-fd 3 "$@" 3<<< "$REPO_SIGNING_PASSPHRASE"
+    else
+        "${gpg[@]}" "$@"
+    fi
+}
 for s in "${suites[@]}"; do
     d=$site/dists/$s
-    "${gpg[@]}" --clearsign -o "$d/InRelease" "$d/Release"
-    "${gpg[@]}" --armor --detach-sign -o "$d/Release.gpg" "$d/Release"
+    sign --clearsign -o "$d/InRelease" "$d/Release"
+    sign --armor --detach-sign -o "$d/Release.gpg" "$d/Release"
 done
-fpr=$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" {print $10; exit}')
-gpg --batch --export --export-options export-minimal "$fpr" > "$site/gh0st-archive-keyring.pgp"
+fpr=${REPO_SIGNER:-$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" {print $10; exit}')}
+gpg --batch --export --export-options export-minimal "$fpr" > "$site/$keyring"
 
 cat > "$site/index.html" <<EOF
 <!doctype html>
 <meta charset="utf-8">
-<title>Gh0st OS apt</title>
-<p>The Gh0st OS apt repo, for the CardputerZero. Suites: stable, edge.</p>
-<p>Signing key <a href="gh0st-archive-keyring.pgp">gh0st-archive-keyring.pgp</a>,
+<title>$product APT</title>
+<p>The $product APT repository for Cardputer Zero. Suites: stable, edge.</p>
+<p>Signing key <a href="$keyring">$keyring</a>,
 fingerprint <code>$fpr</code>.</p>
 EOF
 # Pages serves the tree as is.

@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 /// Where an app finds its end: the fd number, in its env.
 pub const ENV: &str = "GH0ST_SHELL_FD";
 /// The link's version, sent in `hello`. Version 1 peers read at most
-/// [`LEGACY_MAX`] bytes a message.
-pub const VERSION: u32 = 2;
+/// [`LEGACY_MAX`] bytes a message; version 3 hears `lock`.
+pub const VERSION: u32 = 4;
+/// First version that receives the foreground pointer.
+pub const POINTER_VERSION: u32 = 4;
 /// The longest message a version 1 peer reads.
 pub const LEGACY_MAX: usize = 512;
 /// The longest message either side sends: a path and its verb fit. macOS
@@ -40,6 +42,26 @@ pub fn path_field(p: &Path) -> String {
         }
     }
     out
+}
+
+/// A secret as one field: hex, so tabs, newlines and any byte survive.
+/// Wipe both ends once used.
+pub fn secret_field(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// The bytes a [`secret_field`] holds; None if it isn't one.
+pub fn secret_of(field: &str) -> Option<Vec<u8>> {
+    let b = field.as_bytes();
+    if b.len() % 2 != 0 {
+        return None;
+    }
+    b.chunks(2)
+        .map(|p| {
+            let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+            Some(hex(p[0])? << 4 | hex(p[1])?)
+        })
+        .collect()
 }
 
 /// The path a [`path_field`] names. A broken escape is kept as it is.
@@ -297,5 +319,16 @@ mod tests {
         drop(app);
         assert!(shell.recv().is_none());
         assert!(shell.closed());
+    }
+
+    #[test]
+    fn a_secret_crosses_as_hex_whatever_its_bytes() {
+        let pw = b"a\tb\n\xff c";
+        let f = secret_field(pw);
+        assert!(f.bytes().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(secret_of(&f).as_deref(), Some(&pw[..]));
+        assert_eq!(secret_of("abc"), None);
+        assert_eq!(secret_of("zz"), None);
+        assert_eq!(secret_of(""), Some(vec![]));
     }
 }

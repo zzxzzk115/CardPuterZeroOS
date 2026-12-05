@@ -417,7 +417,7 @@ impl Camera {
                 (0.5, 0.5),
             );
         }
-        self.context = format!("{} of {}", self.tiles.at() + 1, self.shots.len());
+        self.context = gh0st_app::i18n::of_total(self.tiles.at() + 1, self.shots.len());
     }
 
     /// The full view of the selected shot, at the zoom and place it is at.
@@ -434,7 +434,7 @@ impl Camera {
             self.full.zoom(),
             self.full.centre(),
         );
-        self.context = format!("{} of {}", self.tiles.at() + 1, self.shots.len());
+        self.context = gh0st_app::i18n::of_total(self.tiles.at() + 1, self.shots.len());
     }
 
     /// Shows the selected shot whole, fitted.
@@ -809,7 +809,7 @@ impl Camera {
     /// The Microphone row's word.
     fn mic_label(&self) -> String {
         if self.mic_source.is_empty() {
-            return "Auto".into();
+            return gh0st_app::i18n::tr("Auto").into();
         }
         let named = self.mics.as_ref().and_then(|all| {
             all.iter()
@@ -962,7 +962,7 @@ impl Camera {
         c.fill(p, PANEL_OFF);
         self.frame.draw(c, p);
         if self.frame.w == 0 && self.phase == Phase::Starting {
-            widgets::text_centre(c, t.f.small, p, "Starting\u{2026}", ON_PICTURE);
+            widgets::text_centre(c, t.f.small, p, gh0st_app::i18n::tr("Starting…"), ON_PICTURE);
         }
         if self.grid {
             let ink = ON_PICTURE;
@@ -1362,10 +1362,10 @@ impl Camera {
 
 impl Page for Camera {
     fn title(&self) -> &str {
-        match self.view {
+        gh0st_app::i18n::tr(match self.view {
             View::Finder => "Camera",
             _ => "Gallery",
-        }
+        })
     }
 
     fn icon(&self) -> &str {
@@ -1377,7 +1377,7 @@ impl Page for Camera {
     }
 
     fn status(&self) -> Option<(&str, Tone)> {
-        self.rec.as_ref().map(|_| ("REC", Tone::Critical))
+        self.rec.as_ref().map(|_| (gh0st_app::i18n::tr("REC"), Tone::Critical))
     }
 
     // The finder's keys make no sound: the shutter has its own, and in
@@ -1590,6 +1590,7 @@ impl Page for Camera {
     }
 
     fn commands(&self, c: &mut Commands) {
+        use gh0st_app::i18n::tr;
         let rec = self.rec.is_some();
         let live = self.phase == Phase::Live;
         if self.view == View::Gallery {
@@ -1675,7 +1676,7 @@ impl Page for Camera {
                 .keys_only()
                 .enabled(live),
         );
-        let mode = if self.video { "Video" } else { "Photo" };
+        let mode = tr(if self.video { "Video" } else { "Photo" });
         c.add(
             Command::choice(MODE, "Mode", mode)
                 .keys("Tab")
@@ -1696,31 +1697,31 @@ impl Page for Camera {
                 .enabled(!rec),
         );
         c.group("Photo");
-        let timer = match TIMERS[self.timer] {
+        let timer = tr(match TIMERS[self.timer] {
             0 => "Off",
             3 => "3 s",
             _ => "10 s",
-        };
+        });
         c.add(Command::choice(TIMER, "Timer", timer).keys("t"));
         c.add(Command::toggle(GRID, "Grid", self.grid).keys("g"));
         c.add(
-            Command::choice(LOOK, "Look", LOOKS[self.look].1)
+            Command::choice(LOOK, "Look", tr(LOOKS[self.look].1))
                 .keys("l")
                 .enabled(!self.video),
         );
         c.add(Command::choice(
             QUALITY,
             "Quality",
-            QUALITIES[self.quality].1,
+            tr(QUALITIES[self.quality].1),
         ));
         if RAW_BUILT {
             c.add(Command::toggle(RAW, "Keep RAW (DNG)", self.raw));
         }
         c.group("Video");
-        let size = match self.size {
+        let size = tr(match self.size {
             VideoSize::Sharp1080 => "1080p sharp",
             VideoSize::Wide720 => "720p wide",
-        };
+        });
         c.add(Command::choice(VIDEO, "Size", size).enabled(!rec));
         c.add(Command::toggle(MIC, "Sound", self.mic).enabled(!rec));
         c.add(

@@ -1,5 +1,6 @@
 //! Date and time, only while network time hasn't set the clock.
 
+use gh0st_core::i18n::tr;
 use super::{HELPER, failure};
 use crate::model::pages;
 use gh0st_app::prelude::*;
@@ -59,7 +60,7 @@ impl DateTime {
 
 impl Page for DateTime {
     fn title(&self) -> &str {
-        "Date and time"
+        tr("Date and time")
     }
 
     fn icon(&self) -> &str {
@@ -107,7 +108,7 @@ impl Page for DateTime {
     }
 
     fn draw(&self, ui: &mut Ui) {
-        ui.note("No network time yet. Check these.");
+        ui.note(tr("No network time yet. Check these."));
         ui.form(&self.form);
     }
 }

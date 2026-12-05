@@ -1,0 +1,10 @@
+[package]
+name = "gh0st-wayland"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "A small Wayland client for one poll loop: windows and output power"
+
+[dependencies]
+libc.workspace = true

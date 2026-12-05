@@ -294,7 +294,9 @@ impl Menu {
                     let cmd = &self.cmds.list[self.rows[n]];
                     let selected = n == self.sel;
                     let trailing = match &cmd.kind {
-                        _ if selected && self.armed => Trailing::Alert("Press again"),
+                        _ if selected && self.armed => {
+                            Trailing::Alert(gh0st_core::i18n::tr("Press again"))
+                        }
                         Kind::Action if cmd.opening() => Trailing::Chevron,
                         Kind::Action => Trailing::None,
                         Kind::Toggle(on) => Trailing::Toggle(*on),

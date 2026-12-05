@@ -30,6 +30,16 @@ pub fn pollfd(fd: RawFd) -> libc::pollfd {
     }
 }
 
+/// A pollfd that wakes on priority data only: `/proc/self/mountinfo`
+/// raises it when a mount comes or goes, and always reads as readable.
+pub fn pollfd_priority(fd: RawFd) -> libc::pollfd {
+    libc::pollfd {
+        fd,
+        events: libc::POLLPRI,
+        revents: 0,
+    }
+}
+
 /// A pollfd that also waits for room to write, when `write` is set.
 pub fn pollfd_rw(fd: RawFd, read: bool, write: bool) -> libc::pollfd {
     let mut events = 0;
@@ -70,7 +80,7 @@ pub fn wait(fds: &mut [libc::pollfd], deadline: Option<u64>) -> io::Result<bool>
 }
 
 pub fn readable(f: &libc::pollfd) -> bool {
-    f.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0
+    f.revents & (libc::POLLIN | libc::POLLPRI | libc::POLLHUP | libc::POLLERR) != 0
 }
 
 pub fn writable(f: &libc::pollfd) -> bool {
@@ -195,6 +205,8 @@ pub struct Local {
     pub year: i32,
     /// Day of the year, 0 to 365: with `year`, which day it is.
     pub yday: i32,
+    /// Sunday is 0, Saturday is 6.
+    pub weekday: u32,
     /// 0 is January.
     pub month: usize,
     pub day: u32,
@@ -212,6 +224,7 @@ pub fn local_at(epoch: i64) -> Local {
         Local {
             year: tm.tm_year + 1900,
             yday: tm.tm_yday,
+            weekday: tm.tm_wday as u32,
             month: tm.tm_mon as usize,
             day: tm.tm_mday as u32,
             hour: tm.tm_hour as u32,
@@ -293,10 +306,14 @@ pub fn date_format(wday: usize, day: u32, mon: usize) -> String {
         "November",
         "December",
     ];
-    format!(
-        "{} {day} {}",
-        DAYS.get(wday).unwrap_or(&""),
-        MONTHS.get(mon).unwrap_or(&"")
+    use crate::i18n::{tr, tr_args};
+    tr_args(
+        "{weekday} {day} {month}",
+        &[
+            ("{weekday}", tr(DAYS.get(wday).copied().unwrap_or(""))),
+            ("{day}", &day.to_string()),
+            ("{month}", tr(MONTHS.get(mon).copied().unwrap_or(""))),
+        ],
     )
 }
 

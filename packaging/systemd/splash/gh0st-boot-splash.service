@@ -1,0 +1,7 @@
+[Unit]
+Description=ZeroPage OS boot animation
+After=fb_load.service systemd-tmpfiles-setup.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/gh0st splash

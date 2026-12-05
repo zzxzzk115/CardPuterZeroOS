@@ -10,7 +10,7 @@ mod migrate;
 mod unused;
 
 use gh0st_core::battery;
-use gh0st_core::notify::{self, Notice};
+use gh0st_core::notify;
 use gh0st_core::update::{
     self, Group, KERNEL_BATTERY, MIN_BATTERY, Outcome, Package, Phase, Progress, Restart, State,
     UNUSED_ITEM, Unused,
@@ -23,11 +23,6 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// The Updates app's desktop stem: what the notice opens.
-const APP: &str = "update";
-/// The notice's poster and tag.
-const POSTER: &str = "gh0st-update";
-const TAG: &str = "updates";
 /// Lists older than this are fetched again before an install: Debian
 /// removes superseded debs.
 const LISTS_FRESH_SECS: u64 = 3600;
@@ -308,7 +303,7 @@ fn trusted_uris() -> Vec<String> {
         || "/etc/apt/sources.list.d".into(),
         std::path::PathBuf::from,
     );
-    ["debian.sources", "gh0st.sources", "gh0st-edge.sources"]
+    ["debian.sources", "zeropage.sources"]
         .iter()
         .filter_map(|f| std::fs::read_to_string(dir.join(f)).ok())
         .flat_map(|t| apt::uris(&t))
@@ -329,6 +324,9 @@ fn list_upgrades(st: &mut State) -> Result<(), (Outcome, String)> {
                 insts.push(i);
             }
         }
+    }
+    if insts.iter().any(|i| i.origin.eq_ignore_ascii_case("Gh0st")) {
+        return Err((Outcome::Error, "Gh0st OS packages are blocked on ZeroPage".into()));
     }
     let wanted: Vec<String> = insts
         .iter()
@@ -580,6 +578,8 @@ fn install_steps(st: &mut State, rep: &mut Reporter) -> Result<(), (Outcome, Str
         ready_to_check(false)?;
         refresh(st, rep)?;
         st.checked = now();
+    } else {
+        list_upgrades(st)?;
     }
     if st.packages.is_empty() {
         return Ok(());
@@ -1123,44 +1123,14 @@ fn clear_done_restart(st: &mut State) {
 /// The notice: updates ready, a restart owed, or none.
 fn post_notice(st: &State) {
     let dir = notify::system_dir();
-    let n = st.packages.len();
-    let notice = if st.restart != Restart::None {
-        Some(Notice {
-            title: "Restart to finish updating".into(),
-            body: match st.restart {
-                Restart::Device => "The new kernel and system start then".into(),
-                _ => "Gh0st restarts. Open apps close".into(),
-            },
-            tone: notify::Tone::Warning,
-            ..Notice::default()
-        })
-    } else if n > 0 {
-        // Still true after a failed run: the list is what the last good
-        // check found.
-        Some(Notice {
-            title: if n == 1 {
-                "1 update ready".into()
-            } else {
-                format!("{n} updates ready")
-            },
-            body: summary(st),
-            count: n as u32,
-            ..Notice::default()
-        })
-    } else {
-        None
-    };
-    match notice {
+    match st.notice() {
         Some(mut n) => {
-            n.app = POSTER.into();
-            n.tag = TAG.into();
-            n.open = APP.into();
             n.time = now();
             // The same news again keeps its time, so a dismissed notice
             // stays dismissed until something changes.
             let old = notify::read_dir(&dir, true)
                 .into_iter()
-                .find(|o| o.app == POSTER && o.tag == TAG);
+                .find(|o| o.app == State::NOTICE_APP && o.tag == State::NOTICE_TAG);
             if let Some(o) = old.filter(|o| o.title == n.title && o.body == n.body) {
                 n.time = o.time;
             }
@@ -1169,36 +1139,9 @@ fn post_notice(st: &State) {
             }
         }
         None => {
-            let _ = notify::remove(&dir, POSTER, TAG);
+            let _ = notify::remove(&dir, State::NOTICE_APP, State::NOTICE_TAG);
         }
     }
-}
-
-/// "Gh0st 0.5, 3 security fixes · 34 MB"
-fn summary(st: &State) -> String {
-    let mut parts = Vec::new();
-    if let Some(g) = st.packages.iter().find(|p| p.name == "gh0st") {
-        parts.push(format!("Gh0st {}", short_version(&g.to)));
-    }
-    if st.kernel() {
-        parts.push("new kernel".into());
-    }
-    match st.count(Group::Security) {
-        0 => {}
-        1 => parts.push("1 security fix".into()),
-        n => parts.push(format!("{n} security fixes")),
-    }
-    let size = update::size_text(st.download());
-    if parts.is_empty() {
-        size
-    } else {
-        format!("{} · {size}", parts.join(", "))
-    }
-}
-
-/// "0.5.0" from "0.5.0+202611221733.35a14dd".
-pub fn short_version(v: &str) -> &str {
-    v.split('+').next().unwrap_or(v)
 }
 
 #[cfg(test)]
@@ -1299,14 +1242,24 @@ mod tests {
             ..State::default()
         };
         assert_eq!(
-            summary(&st),
-            "Gh0st 0.5.0, new kernel, 2 security fixes · 29 MB"
+            st.notice().unwrap().body,
+            "ZeroPage OS 0.5.0, new kernel, 2 security fixes · 29 MB"
         );
         let small = State {
             packages: vec![pkg("tzdata", Group::System, 300_000)],
             ..State::default()
         };
-        assert_eq!(summary(&small), "300 kB");
+        assert_eq!(small.notice().unwrap().body, "300 kB");
+
+        use gh0st_core::i18n::{Language, set_language};
+        set_language(Language::SimplifiedChinese);
+        let localized = st.notice().unwrap();
+        set_language(Language::English);
+        assert_eq!(localized.title, "有 5 项更新");
+        assert_eq!(
+            localized.body,
+            "ZeroPage OS 0.5.0、新内核、2 项安全修复 · 29 MB"
+        );
     }
 
     #[test]

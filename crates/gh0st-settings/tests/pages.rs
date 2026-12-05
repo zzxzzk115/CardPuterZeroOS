@@ -79,3 +79,22 @@ fn an_idle_page_sleeps() {
         assert!(wakes <= 10, "{page:?} woke {wakes} times in 10 min");
     }
 }
+
+#[test]
+fn clicking_a_settings_row_requires_a_press_and_release_on_the_same_row() {
+    use gh0st_core::pointer::Kind::{Cancel, Press, Release, Wheel};
+    let mut d = open(&PageId::Root);
+    let theme = gh0st_app::gfx::Theme::default();
+    let (area, _) = gh0st_app::gfx::widgets::rows_area(&theme, theme.m.row_h);
+    let x = area.x + 10;
+    let y = area.y + 5 + theme.m.row_h;
+    let next = y + theme.m.row_h;
+    d.pointer(Press, x, y).pointer(Release, x, next);
+    assert_eq!(d.title(), "Settings");
+    d.pointer(Press, x, y).pointer(Cancel, x, y).pointer(Release, x, y);
+    assert_eq!(d.title(), "Settings");
+    d.pointer(Press, x, y).pointer(Wheel(1), x, y).pointer(Release, x, y);
+    assert_eq!(d.title(), "Settings");
+    d.pointer(Press, x, y).pointer(Release, x, y);
+    assert_eq!(d.title(), "Hotspot");
+}

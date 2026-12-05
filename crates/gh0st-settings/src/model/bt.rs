@@ -3,6 +3,7 @@
 
 /// A failed pair, connect, disconnect or forget of `name`, from BlueZ's
 /// error name and text: what to do next, where there is something to do.
+use gh0st_core::i18n::{tr, tr_arg};
 pub fn explain(err: &str, name: &str) -> String {
     let has = |words: &[&str]| words.iter().any(|w| err.contains(w));
     if has(&[
@@ -12,25 +13,40 @@ pub fn explain(err: &str, name: &str) -> String {
         "Host is down",
         "DoesNotExist",
     ]) {
-        format!("{name} didn't answer. Is it on and in pairing mode?")
+        tr_arg(
+            "{name} didn't answer. Is it on and in pairing mode?",
+            "{name}",
+            name,
+        )
     } else if has(&["AuthenticationFailed", "AuthenticationRejected", "Rejected"]) {
-        format!("{name} refused to pair")
+        tr_arg("{name} refused to pair", "{name}", name)
     } else if has(&["AuthenticationCanceled", "AuthenticationTimeout"]) {
-        format!("{name} stopped pairing. Try again")
+        tr_arg("{name} stopped pairing. Try again", "{name}", name)
     } else if has(&["profile-unavailable"]) {
-        format!("{name} has nothing this device can use")
+        tr_arg("{name} has nothing this device can use", "{name}", name)
     } else if has(&["InProgress", "Busy"]) {
-        "Bluetooth is busy. Try again".into()
+        tr("Bluetooth is busy. Try again").into()
     } else if has(&["NotReady"]) {
-        "Bluetooth is off".into()
+        tr("Bluetooth is off").into()
     } else {
-        format!("Couldn't reach {name}")
+        tr_arg("Couldn't reach {name}", "{name}", &name)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chinese_pairing_error_preserves_the_device_name() {
+        use gh0st_core::i18n::{set_language, Language};
+        set_language(Language::SimplifiedChinese);
+        assert_eq!(
+            explain("org.bluez.Error.AuthenticationRejected", "JBL"),
+            "JBL 拒绝配对"
+        );
+        set_language(Language::English);
+    }
 
     #[test]
     fn failures_say_what_to_do() {

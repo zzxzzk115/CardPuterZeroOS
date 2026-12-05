@@ -1,7 +1,27 @@
 #!/bin/sh
 set -e
+
+disable_stock_apt_file() {
+    install -d /var/lib/gh0st/disabled-sources
+    saved=$(mktemp "/var/lib/gh0st/disabled-sources/${1##*/}.XXXXXX")
+    mv -- "$1" "$saved"
+}
+
 if [ "$1" = configure ]; then
     systemd-sysusers gh0st.conf
+    # Preserve an older stock source for reference, outside apt's input.
+    for name in gh0st.sources gh0st-edge.sources; do
+        source=/etc/apt/sources.list.d/$name
+        if [ -f "$source" ] && [ "$(grep -ci '^URIs:' "$source")" -eq 1 ] &&
+            grep -Eiq '^URIs:[[:space:]]+https://therezor\.github\.io/CardPuterZeroOS/apt/?[[:space:]]*$' "$source"; then
+            disable_stock_apt_file "$source"
+        fi
+    done
+    pin=/etc/apt/preferences.d/gh0st.pref
+    if [ -f "$pin" ] && [ "$(grep -c '^Pin:' "$pin")" -eq 1 ] &&
+        grep -qx 'Pin: release o=Gh0st' "$pin" && grep -qx 'Pin-Priority: 990' "$pin"; then
+        disable_stock_apt_file "$pin"
+    fi
     # A fresh install is a new image, which has what every migration adds.
     # An upgrade leaves the new ones for the update engine.
     if [ -z "$2" ]; then

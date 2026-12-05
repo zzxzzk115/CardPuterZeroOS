@@ -125,7 +125,7 @@ impl Default for Hosts {
 
 impl Screen for Hosts {
     fn title(&self) -> &str {
-        words::APP
+        gh0st_core::i18n::tr(words::APP)
     }
 
     fn context(&self) -> Option<&str> {
@@ -152,29 +152,29 @@ impl Screen for Hosts {
     fn draw(&self, s: &Shared, ui: &mut Ui) {
         let usb = s.usb.state();
         let usb_row = if usb == UsbState::Connected {
-            Row::tag(words::USB, words::CONNECTED, Tone::Ok)
+            Row::tag(gh0st_core::i18n::tr(words::USB), gh0st_core::i18n::tr(words::CONNECTED), Tone::Ok)
         } else {
-            Row::link(words::USB)
+            Row::link(gh0st_core::i18n::tr(words::USB))
         };
-        let mut rows = vec![usb_row.icon("usb").note(words::usb_note(usb))];
+        let mut rows = vec![usb_row.icon("usb").note(gh0st_core::i18n::tr(words::usb_note(usb)))];
         let powered = s.bt.as_ref().is_some_and(|b| b.powered());
         for h in &s.hosts {
             let note = if s.bt.is_some() && !powered {
-                words::BT_OFF
+                gh0st_core::i18n::tr(words::BT_OFF)
             } else {
                 h.system.name()
             };
             let row = match Hosts::state(s, &h.address) {
-                Some((word, tone)) => Row::tag(&h.name, word, tone),
+                Some((word, tone)) => Row::tag(&h.name, gh0st_core::i18n::tr(word), tone),
                 None => Row::link(&h.name),
             };
             rows.push(row.icon(icon_of(h.system)).note(note));
         }
         ui.list(&self.list, &rows);
         if let Some(why) = &s.bt_error {
-            ui.note(&format!("{}: {why}", words::NO_BT));
+            ui.note(&gh0st_core::i18n::tr_arg("Bluetooth isn't working: {reason}", "{reason}", gh0st_core::i18n::tr(why)));
         } else if s.hosts.is_empty() {
-            ui.note(words::PAIR_NOTE);
+            ui.note(gh0st_core::i18n::tr(words::PAIR_NOTE));
         }
     }
 

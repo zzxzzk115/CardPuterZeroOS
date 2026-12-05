@@ -194,7 +194,7 @@ impl Snippets {
         let mut rows: Vec<Row> = cuts
             .iter()
             .zip(&keys)
-            .map(|(c, k)| Row::info(c.label, k).icon("keyboard"))
+            .map(|(c, k)| Row::info(gh0st_core::i18n::tr(c.label), k).icon("keyboard"))
             .collect();
         for snip in &s.snippets {
             let first = snip.text.lines().next().unwrap_or("");

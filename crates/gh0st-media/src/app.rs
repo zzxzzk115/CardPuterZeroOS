@@ -10,6 +10,7 @@
 //! The helper decodes everything; this page asks for exactly what the
 //! screen shows, one ask at a time. docs/media.md has the keys.
 
+use gh0st_core::i18n::{of_total, tr, tr_arg};
 use crate::files::{self, Entry, Look, Place, Sort};
 use crate::helper::{Helper, Source};
 use crate::mpris;
@@ -573,7 +574,7 @@ impl Media {
 
     fn title_of_dir(&self) -> String {
         if let Some(p) = self.places.iter().find(|p| p.path == self.dir) {
-            return p.name.to_string();
+            return tr(p.name).to_string();
         }
         self.dir
             .file_name()
@@ -613,7 +614,7 @@ impl Media {
     fn count_context(&mut self) {
         self.context = match (self.view, self.entry()) {
             (View::Grid, Some(e)) => e.name.clone(),
-            (_, Some(_)) => format!("{} of {}", self.tiles.at() + 1, self.entries.len()),
+            (_, Some(_)) => of_total(self.tiles.at() + 1, self.entries.len()),
             _ => String::new(),
         };
     }
@@ -741,7 +742,7 @@ impl Media {
                     0
                 };
                 if at > 0 {
-                    cx.toast(&format!("From {}", gh0st_app::media::clock(at)));
+                    cx.toast(&tr_arg("From {time}", "{time}", gh0st_app::media::clock(at)));
                 }
                 let flags = Flags {
                     at_ms: at,
@@ -1445,7 +1446,7 @@ fn cover_side(m: &Metrics) -> i32 {
 
 fn speed_word(p: u16) -> String {
     match p {
-        100 => "Normal".into(),
+        100 => tr("Normal").into(),
         p if p % 100 == 0 => format!("{}\u{d7}", p / 100),
         p => format!("{}\u{d7}", p as f32 / 100.0),
     }
@@ -1458,7 +1459,7 @@ impl Media {
             .iter()
             .zip(&self.counts)
             .map(|(p, n)| {
-                let r = Row::link(p.name).icon(p.icon);
+                let r = Row::link(tr(p.name)).icon(p.icon);
                 if n.is_empty() {
                     r.disabled("not there")
                 } else {
@@ -1467,7 +1468,7 @@ impl Media {
             })
             .collect();
         let mut rows = rows;
-        rows.push(Row::link("Other folder").icon("folder-open"));
+        rows.push(Row::link(gh0st_core::i18n::tr("Other folder")).icon("folder-open"));
         ui.list(&self.start, &rows);
     }
 
@@ -1743,12 +1744,12 @@ impl Media {
             widgets::text_in(c, t.f.small, Rect::new(x, y, w, line), &tags.album, soft);
             y += line;
         }
-        let mut marks = vec![format!("{} of {}", self.qpos + 1, self.queue.len())];
+        let mut marks = vec![of_total(self.qpos + 1, self.queue.len())];
         if self.shuffle {
-            marks.push("Shuffle".into());
+            marks.push(tr("Shuffle").into());
         }
         if self.repeat_all {
-            marks.push("Repeat".into());
+            marks.push(tr("Repeat").into());
         }
         if let Some(p) = &self.play {
             if SPEEDS[p.speed] != 100 {
@@ -1774,8 +1775,8 @@ impl Page for Media {
     fn title(&self) -> &str {
         match self.view {
             View::Grid => &self.dir_title,
-            View::Music => "Music",
-            _ => "Media",
+            View::Music => gh0st_core::i18n::tr("Music"),
+            _ => gh0st_core::i18n::tr("Media"),
         }
     }
 
@@ -1879,7 +1880,7 @@ impl Page for Media {
     }
 
     fn status(&self) -> Option<(&str, Tone)> {
-        (self.music && self.view != View::Music).then_some(("Playing", Tone::Info))
+        (self.music && self.view != View::Music).then_some((tr("Playing"), Tone::Info))
     }
 
     /// The chooser's answer: the first file picked, with its folder's
@@ -2167,7 +2168,7 @@ impl Page for Media {
                         .repeats(),
                 );
                 c.add(Command::action(OPEN, "Open").keys("Enter").keys_only());
-                c.add(Command::choice(SORT, "Sort", self.sort.word()).keys("s"));
+                c.add(Command::choice(SORT, "Sort", tr(self.sort.word())).keys("s"));
                 c.add(Command::action(SLIDES, "Slideshow").keys("p"));
             }
             View::Viewer => {
@@ -2417,13 +2418,13 @@ impl Media {
         c.group("Playing");
         c.add(Command::choice(SPEED, "Speed", speed_word(SPEEDS[p.speed])));
         if let Some(i) = info.filter(|i| i.audio > 1) {
-            let a = format!("{} of {}", p.audio.unwrap_or(0) + 1, i.audio);
+            let a = of_total(p.audio.unwrap_or(0) + 1, i.audio);
             c.add(Command::choice(AUDIO, "Sound track", a));
         }
         if let Some(i) = info.filter(|i| i.subs > 0) {
             let s = match p.subs {
-                None => "Off".to_string(),
-                Some(n) => format!("{} of {}", n + 1, i.subs),
+                None => tr("Off").into(),
+                Some(n) => of_total(n + 1, i.subs),
             };
             c.add(Command::choice(SUBS, "Subtitles", s));
         }

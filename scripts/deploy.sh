@@ -37,10 +37,18 @@ restart_launcher() {
 if [ "${1:-}" = rollback ]; then
     remote 'sudo rm -f /etc/systemd/user/APPLaunch.service.d/gh0st.conf \
         /etc/systemd/system/fb_load.service.d/gh0st.conf \
+        /etc/systemd/system/gh0st-boot-splash.service \
+        /etc/systemd/system/gh0st-shutdown-splash@.service \
+        /etc/systemd/system/gh0st-setup.service \
+        /etc/systemd/system/halt.target.wants/gh0st-shutdown-splash@shutdown.service \
+        /etc/systemd/system/poweroff.target.wants/gh0st-shutdown-splash@shutdown.service \
+        /etc/systemd/system/reboot.target.wants/gh0st-shutdown-splash@restart.service \
+        /etc/tmpfiles.d/gh0st-panel.conf \
         /etc/polkit-1/rules.d/50-gh0st.rules \
         /usr/share/polkit-1/actions/org.gh0st.policy \
         /usr/share/polkit-1/actions/org.cpzero.gh0st.policy \
         /usr/libexec/gh0st-helper /etc/udev/rules.d/61-gh0st-cpu.rules \
+        /usr/libexec/gh0st-root-request \
         /etc/rpi/swap.conf.d/90-gh0st-swap.conf /etc/sysctl.d/90-gh0st-swap.conf \
         /etc/systemd/zram-generator.conf.d/90-gh0st-swap-size.conf \
         /etc/systemd/zram-generator.conf.d/90-gh0st-swap-compression.conf \
@@ -108,6 +116,8 @@ scp -q "$out/gh0st" "$out/gh0st-settings" "$out/gh0st-term" "$out/gh0st-update" 
     "$root/packaging/applications/update.desktop" \
     "$root/packaging/systemd/APPLaunch.service.d/gh0st.conf" "$host:/tmp/"
 scp -q "$root/packaging/systemd/fb_load.service.d/gh0st.conf" "$host:/tmp/fb_load-gh0st.conf"
+scp -q -r "$root/packaging/systemd/splash" "$host:/tmp/gh0st-splash-units"
+scp -q "$root/os/packages/gh0st/root/usr/lib/systemd/system/gh0st-setup.service" "$host:/tmp/"
 scp -q "$root/packaging/polkit/50-gh0st.rules" "$root/packaging/polkit/org.gh0st.policy" "$host:/tmp/"
 # The update engine's units, folders and network trigger (docs/updates.md).
 # Installed, not enabled: the daily check is Settings' to turn on.
@@ -123,6 +133,9 @@ scp -q "$root/os/packages/gh0st-base/root/usr/share/wireplumber/wireplumber.conf
     "$host:/tmp/"
 # The sandbox's bus policy and audio rules (docs/isolation.md). Without
 # bwrap the shell starts no sandboxed app at all.
+scp -q "$root/assets/locale/en.tsv" "$root/assets/locale/zh-CN.tsv" \
+    "$root/assets/locale/CLDR-LICENSE.txt" "$host:/tmp/"
+scp -q "$root/packaging/sudo/sudo" "$host:/tmp/gh0st-sudo"
 base="$root/os/packages/gh0st-base/root/usr"
 scp -q "$base/share/dbus-1/session.d/gh0st.conf" "$host:/tmp/gh0st-session.conf"
 scp -q "$base/share/wireplumber/scripts/gh0st-nomic.lua" \
@@ -131,6 +144,7 @@ scp -q "$base/share/pipewire/pipewire-pulse.conf.d/50-gh0st-nomic.conf" "$host:/
 scp -q "$base/lib/systemd/user/pipewire-pulse.socket.d/gh0st.conf" "$host:/tmp/gh0st-pulse-socket.conf"
 scp -q "$root/os/packages/gh0st/root/usr/lib/systemd/user/gh0st.service" "$host:/tmp/"
 remote 'set -e
+    sudo install -D -m 644 -t /usr/share/gh0st/locale /tmp/en.tsv /tmp/zh-CN.tsv /tmp/CLDR-LICENSE.txt
     sudo install -m 755 /tmp/gh0st /usr/bin/gh0st
     sudo install -m 755 /tmp/gh0st-settings /usr/bin/gh0st-settings
     sudo install -m 755 /tmp/gh0st-term /usr/bin/gh0st-term
@@ -149,6 +163,9 @@ remote 'set -e
     # root-owned binary and not a symlink pkexec would refuse.
     sudo install -d /usr/libexec
     sudo ln -f /usr/bin/gh0st /usr/libexec/gh0st-helper
+    sudo ln -f /usr/bin/gh0st /usr/libexec/gh0st-askpass
+    sudo ln -f /usr/bin/gh0st /usr/libexec/gh0st-root-request
+    sudo install -D -m 755 /tmp/gh0st-sudo /usr/lib/gh0st/sudo/sudo
     sudo install -d /usr/share/gh0st/applications /etc/systemd/user/APPLaunch.service.d
     sudo install -m 644 /tmp/store.desktop /tmp/settings.desktop /tmp/terminal.desktop \
         /tmp/update.desktop /tmp/keyring.desktop /tmp/files.desktop /tmp/text.desktop \
@@ -181,6 +198,20 @@ remote 'set -e
     sudo systemd-tmpfiles --create gh0st-update.conf gh0st-store.conf
     sudo install -m 644 /tmp/gh0st.conf /etc/systemd/user/APPLaunch.service.d/gh0st.conf
     sudo install -D -m 644 /tmp/fb_load-gh0st.conf /etc/systemd/system/fb_load.service.d/gh0st.conf
+    sudo install -m 644 -t /etc/systemd/system /tmp/gh0st-splash-units/*.service
+    sudo install -D -m 644 /tmp/gh0st-splash-units/gh0st-panel.tmpfiles /etc/tmpfiles.d/gh0st-panel.conf
+    sudo systemd-tmpfiles --create gh0st-panel.conf
+    for action in halt poweroff; do
+        wants="/etc/systemd/system/$action.target.wants"
+        sudo install -d "$wants"
+        sudo ln -sfn ../gh0st-shutdown-splash@.service "$wants/gh0st-shutdown-splash@shutdown.service"
+    done
+    wants=/etc/systemd/system/reboot.target.wants
+    sudo install -d "$wants"
+    sudo ln -sfn ../gh0st-shutdown-splash@.service "$wants/gh0st-shutdown-splash@restart.service"
+    if [ -f /usr/lib/systemd/system/gh0st-setup.service ]; then
+        sudo install -m 644 /tmp/gh0st-setup.service /etc/systemd/system/gh0st-setup.service
+    fi
     sudo install -D -m 644 /tmp/50-gh0st.rules /etc/polkit-1/rules.d/50-gh0st.rules
     sudo install -D -m 644 /tmp/org.gh0st.policy /usr/share/polkit-1/actions/org.gh0st.policy
     # Its name before the rename: two policies on one exec path confuse pkexec.
@@ -190,9 +221,10 @@ remote 'set -e
         /tmp/gh0st-keyring /tmp/gh0st-files /tmp/keyring.desktop /tmp/files.desktop \
         /tmp/gh0st-store-units /tmp/gh0st-palettes /tmp/store.desktop \
         /tmp/settings.desktop /tmp/terminal.desktop /tmp/update.desktop /tmp/gh0st-update-units \
-        /tmp/gh0st.conf /tmp/fb_load-gh0st.conf /tmp/50-gh0st.rules /tmp/org.gh0st.policy \
+        /tmp/gh0st.conf /tmp/fb_load-gh0st.conf /tmp/gh0st-splash-units /tmp/gh0st-setup.service \
+        /tmp/50-gh0st.rules /tmp/org.gh0st.policy \
         /tmp/50-gh0st-streams.conf /tmp/50-gh0st-bluetooth.conf /tmp/gh0st-session.conf /tmp/gh0st-nomic.lua \
         /tmp/50-gh0st-nomic.conf /tmp/gh0st-nomic-pulse.conf /tmp/gh0st-pulse-socket.conf \
-        /tmp/gh0st.service'
+        /tmp/gh0st.service /tmp/gh0st-sudo'
 restart_launcher
 echo "gh0st $(git -C "$root" rev-parse --short HEAD) running on $host"

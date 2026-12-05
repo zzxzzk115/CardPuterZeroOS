@@ -56,6 +56,7 @@
 //! # let _ = Updates { helper: Helper::new(900) };
 //! ```
 
+use gh0st_core::i18n::tr_arg;
 use crate::dialog::{Answer, Dialog};
 use crate::page::{Cx, Job, JobEvent, Watch};
 use std::io::Read;
@@ -178,7 +179,7 @@ impl Helper {
                 return None;
             }
             Outcome::Ask(_) => Err("A password is needed".into()),
-            Outcome::Locked(secs) => Err(format!("Too many tries. Wait {secs} s")),
+            Outcome::Locked(secs) => Err(tr_arg("Too many tries. Wait {secs} s", "{secs}", &secs)),
             Outcome::Failed(why) => Err(why),
         };
         Some(Finished {
@@ -270,7 +271,7 @@ impl Held {
         wipe(&mut line);
         match r {
             Ok(fd) => HeldEvent::Started(fd),
-            Err(e) => HeldEvent::Ended(Err(format!("Couldn't start the helper: {e}"))),
+            Err(e) => HeldEvent::Ended(Err(tr_arg("Couldn't start the helper: {e}", "{e}", &e))),
         }
     }
 
@@ -375,7 +376,7 @@ impl Held {
                 self.asking = true;
                 return None;
             }
-            Outcome::Locked(secs) => format!("Too many tries. Wait {secs} s"),
+            Outcome::Locked(secs) => tr_arg("Too many tries. Wait {secs} s", "{secs}", &secs),
             Outcome::Failed(why) => why,
             Outcome::Done => "It ended at once".into(),
         })))

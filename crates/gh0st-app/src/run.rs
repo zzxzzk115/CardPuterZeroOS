@@ -37,9 +37,18 @@ pub fn run(page: impl Page + 'static) -> ! {
 
 /// As [`run`], with [`Options`].
 pub fn run_with(page: impl Page + 'static, opts: Options) -> ! {
+    run_app(page, opts, false)
+}
+
+/// Runs the first-boot UI and takes the LCD over from the boot animation.
+pub fn run_setup(page: impl Page + 'static) -> ! {
+    run_app(page, Options { closable: false }, true)
+}
+
+fn run_app(page: impl Page + 'static, opts: Options, setup: bool) -> ! {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let (sim, files) = parse_args(&args);
-    let code = match main_loop(Box::new(page), sim, files, opts) {
+    let code = match main_loop(Box::new(page), sim, files, opts, setup) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("gh0st app: {e}");
@@ -93,6 +102,7 @@ fn main_loop(
     sim: Option<PathBuf>,
     files: Vec<PathBuf>,
     opts: Options,
+    setup: bool,
 ) -> Result<(), String> {
     let mut rt_ = Runtime::new(page, None);
     rt_.s.closable = opts.closable;
@@ -131,6 +141,11 @@ fn main_loop(
 
     rt_.start(rt::now_ms());
     rt_.render();
+    let _panel = if setup && sim.is_none() {
+        gh0st_core::panel_handoff::claim_ui()
+    } else {
+        None
+    };
     display.flush_all(&rt_.canvas);
     rt_.last_frame = rt::now_ms();
 
@@ -182,11 +197,7 @@ fn main_loop(
         let jobs_at = fds.len();
         fds.extend(jobs.iter().map(|&(_, fd)| rt::pollfd(fd)));
         let watch_at = fds.len();
-        fds.extend(
-            watches
-                .iter()
-                .map(|&(_, fd, read, out)| rt::pollfd_rw(fd, read, out)),
-        );
+        fds.extend(watches.iter().map(|&(_, f)| f));
         let script_at = match &input {
             Input::Script(s) => s.next_at(),
             Input::Keyboard(..) => None,
@@ -252,10 +263,20 @@ fn main_loop(
                     Some("hello") => {
                         rt_.shell_v = m.get(1).and_then(|v| v.parse().ok()).unwrap_or(1);
                     }
+                    Some("pointer") => {
+                        if let Some(event) = gh0st_core::pointer::Event::from_link(&m) {
+                            rt_.pointer(event, now);
+                        }
+                    }
                     Some("action") => {
                         if let (Some(tag), Some(id)) = (m.get(1), m.get(2)) {
                             rt_.notice_action(tag, id, now);
                         }
+                    }
+                    Some("lock") => rt_.locked(m.get(1).map(String::as_str) == Some("1"), now),
+                    Some("unlock-refused") => {
+                        let secs = m.get(1).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                        rt_.unlock_refused(secs * 1000, now);
                     }
                     Some("lowmem") => {
                         if let Some(level) = m.get(1).and_then(|v| v.parse().ok()) {
@@ -310,7 +331,7 @@ fn main_loop(
                 rt_.read_job(id, now);
             }
         }
-        for (i, &(id, _, _, _)) in watches.iter().enumerate() {
+        for (i, &(id, _)) in watches.iter().enumerate() {
             let f = &fds[watch_at + i];
             if rt::writable(f) {
                 rt_.writable(id);

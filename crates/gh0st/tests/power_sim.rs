@@ -113,8 +113,12 @@ fn the_menu_opens_the_dialog_and_esc_closes_it() {
 fn a_restart_says_so_and_takes_no_more_keys() {
     let keys = "wait 500\ndown esc\nwait 900\nup esc\nwait 200\n\
                 down 6\nwait 900\nup 6\nwait 300\nesc\nwait 300\n8\nwait 300\n";
-    // No wallpaper, so the frame is the bye screen pixel for pixel.
-    let (out, last) = run_frames("bye", keys, "\"gh0st.wallpaper\": \"off\", ");
+    // With animations off, the frame is the static bye screen pixel for pixel.
+    let (out, last) = run_frames(
+        "bye",
+        keys,
+        "\"gh0st.wallpaper\": \"off\", \"gh0st.animations\": false, ",
+    );
     assert!(out.contains("gh0st shell: power reboot"), "{out}");
     assert!(!out.contains("toast Hold Esc for power"), "{out}");
     let t = gh0st_ui::theme::Theme::new(gh0st_ui::theme::named(None));

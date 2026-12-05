@@ -11,6 +11,7 @@ mkdir -p "$build"
 cp -a "$CACHE/git/m5stack-linux-dtoverlays/modules" "$build/m5"
 cp -a "$OS/kernel/panel-mipi-dbi-m" "$build/panel"
 cp -a "$OS/kernel/gh0st-power" "$build/power"
+cp -a "$OS/kernel/gh0st-vfb" "$build/vfb"
 
 mk() {
     make -s -C "$1" KERNELDIR="$kdir" ARCH=arm64 CC=gcc-14 CONFIG_CARDPUTERO_V0_5=y all
@@ -18,7 +19,7 @@ mk() {
 for d in CardputerZero st7789v-1.0 tca8418-1.0 m5ioe1-1.0 bq27220-1.0 es8389-1.0 imu-1.0; do
     mk "$build/m5/$d"
 done
-for d in panel power; do
+for d in panel power vfb; do
     make -s -C "$build/$d" KERNELDIR="$kdir" ARCH=arm64 CC=gcc-14
 done
 dtc -@ -q -I dts -O dtb -o "$build/panel/gh0st-panel-te.dtbo" "$build/panel/gh0st-panel-te.dts"
@@ -43,6 +44,7 @@ $m5/imu-1.0/bmi270_core.ko
 $m5/imu-1.0/bmi270_i2c.ko
 $build/panel/panel-mipi-dbi-m.ko
 $build/power/gh0st-power.ko
+$build/vfb/gh0st-vfb.ko
 "
 # The v5 overlay carries every on-board device; the others are what
 # config.txt names on top of it.
@@ -67,7 +69,7 @@ for f in $modules; do
 done
 # imu-1.0 copies its subdirectories' modules up a level; count those once.
 built=$(find "$m5"/{CardputerZero,st7789v-1.0,tca8418-1.0,m5ioe1-1.0,bq27220-1.0,es8389-1.0,imu-1.0} \
-    "$build/panel" "$build/power" -name '*.ko' | grep -v '/imu-1.0/[^/]*/' | wc -l)
+    "$build/panel" "$build/power" "$build/vfb" -name '*.ko' | grep -v '/imu-1.0/[^/]*/' | wc -l)
 listed=$(echo "$modules" | grep -c .)
 # M5's panel and power-fail modules are built but not shipped.
 [ "$built" -eq $((listed + 2)) ] || { echo "error: built $built modules, listed $listed" >&2; exit 1; }
@@ -77,7 +79,8 @@ install -m 644 "$m5/st7789v-1.0/cardputerzero,st7789v_lcd.bin" "$m5/imu-1.0/bmi2
     "$dest/usr/lib/firmware/"
 install -m 644 "$m5/st7789v-1.0/99-cardputer-zero-lcd.rules" \
     "$m5/tca8418-1.0/99-cardputer-zero-keyboard.rules" \
-    "$m5/CardputerZero/60-cardputerzero-leds.rules" "$dest/usr/lib/udev/rules.d/"
+    "$m5/CardputerZero/60-cardputerzero-leds.rules" "$build/vfb/60-gh0st-vfb.rules" \
+    "$dest/usr/lib/udev/rules.d/"
 install -m 644 "$m5/CardputerZero/cardputerzero-leds.conf" "$dest/usr/lib/tmpfiles.d/"
 install -m 644 "$m5/tca8418-1.0/tca8418_keypad_m5stack_keymap.map" "$dest/usr/share/keymaps/"
 install -m 755 -s "$m5/st7789v-1.0/fb_load" "$dest/usr/sbin/"

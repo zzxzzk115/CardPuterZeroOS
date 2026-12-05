@@ -1,0 +1,6 @@
+# The Desktop's virtual panels (gh0st-vfb): the control node for the
+# device user, through video. Each pair's keyboard sits on a seat of its
+# own, so labwc and the shell never read it; only the panel app shown in
+# its window does.
+KERNEL=="gh0st-vfb", GROUP="video", MODE="0660"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="gh0st-vfb keyboard", ENV{ID_SEAT}="seat-gh0st-vfb"

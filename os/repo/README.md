@@ -1,5 +1,64 @@
 # The apt repo
 
+## ZeroPage OS
+
+### GitHub Pages
+
+The fork has a manual **Publish ZeroPage Stable** workflow for the
+`zeropage` branch. Enable GitHub Actions as the Pages source and allow
+`zeropage` to deploy to the `github-pages` environment. Set the repository
+variable `ZEROPAGE_APT_FINGERPRINT` to the primary archive key's full
+fingerprint. Put the exported signing subkey in the Actions secret
+`ZEROPAGE_APT_SIGNING_KEY`. For a protected subkey, use the separate
+`ZEROPAGE_APT_SIGNING_PASSPHRASE` secret. The owner keeps the primary
+key offline.
+
+Select **First publish** for the first run. Subsequent runs authenticate
+the live index and keep the previous package bytes. Run again before the
+30-day index expiry. Pages serves the public packages, indexes, public
+archive key and source descriptor under `/apt/`.
+
+在 fork 的 **Settings → Pages** 选择 **GitHub Actions**，允许
+`zeropage` 分支部署到 `github-pages`。将 ZeroPage 主密钥的
+完整指纹存为变量 `ZEROPAGE_APT_FINGERPRINT`，签名子密钥存为
+Actions 密钥 `ZEROPAGE_APT_SIGNING_KEY`。子密钥有密码时，密码
+存为 `ZEROPAGE_APT_SIGNING_PASSPHRASE`。主密钥离线保存。
+
+在 **Publish ZeroPage Stable** 手动发布，只有第一次勾选
+**First publish**。以后每次会校验在线索引并保留上一版的原始包，
+索引在 30 天内需要重新签名。Pages 上的安装包和公钥可公开下载。
+
+### Local build
+
+Build the packages, then stage an APT snapshot with the full fingerprint
+of your own OpenPGP archive key. This build command runs offline against
+the existing package directory. Supply the armored signing subkey through
+`REPO_KEY` in the build environment. Supply
+`REPO_SIGNING_PASSPHRASE` if the signing subkey is protected.
+
+```sh
+os/build.sh debs
+os/build.sh zeropage-feed stable https://updates.example.org/apt "$fingerprint"
+```
+
+The snapshot under `os/out/zeropage-feed-*` contains the signed `apt/`
+tree and a `setup/` directory. Serve `apt/` at the chosen HTTPS URI.
+For a follow-up snapshot, set `ZEROPAGE_FEED_PREVIOUS` to the previous
+`apt/` directory using its container path under `/out` or to the feed's
+own HTTPS URI. The builder
+checks its signatures, indexes and package hashes before keeping earlier
+versions. The same command accepts `edge` for that suite.
+
+To enable the source on a device, verify the exported public key
+fingerprint against your archive key. Install
+`setup/zeropage-archive-keyring.pgp` in `/etc/apt/keyrings/` and
+`setup/zeropage.sources` in `/etc/apt/sources.list.d/`, both owned by
+root and readable by APT. Settings then shows ZeroPage and Debian as the
+configured sources. Open Updates to check the signed source. The Store
+continues to use its own catalog.
+
+## Upstream Gh0st OS
+
 `publish.sh` builds the signed site GitHub Pages serves at
 `https://therezor.github.io/CardPuterZeroOS/apt`, and `.github/workflows/apt.yml`
 runs it. `docs/updates.md` has the design: suites, the pool, Valid-Until.

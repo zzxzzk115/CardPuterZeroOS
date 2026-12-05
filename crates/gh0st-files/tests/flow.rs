@@ -65,6 +65,7 @@ fn drive(h: &Home, f: Fake, kr: Keyring) -> (Driver, Rc<RefCell<Vec<Request>>>) 
         data: Some(h.dir.join("data")),
         engine: Box::new(f),
         keyring: kr,
+        drives: gh0st_files::drives::Drives::none(),
         pick: None,
     });
     let mut d = Driver::new(page);
@@ -458,6 +459,7 @@ fn the_real_worker_copies_and_pastes() {
         data: Some(h.dir.join("data")),
         engine: Box::new(engine),
         keyring: Keyring::over(None),
+        drives: gh0st_files::drives::Drives::none(),
         pick: None,
     });
     let mut d = Driver::new(page);
@@ -591,6 +593,7 @@ fn a_question_waits_for_the_users_own_dialog() {
         data: Some(h.dir.join("data")),
         engine: Box::new(late),
         keyring: Keyring::over(None),
+        drives: gh0st_files::drives::Drives::none(),
         pick: None,
     });
     let mut d = Driver::new(page);
@@ -620,6 +623,7 @@ fn delete_acts_on_the_names_the_dialog_showed() {
         data: Some(h.dir.join("data")),
         engine: Box::new(late),
         keyring: Keyring::over(None),
+        drives: gh0st_files::drives::Drives::none(),
         pick: None,
     });
     let mut d = Driver::new(page);
@@ -680,6 +684,7 @@ fn root_mode_lists_as_root_and_ends_behind() {
         data: Some(h.dir.join("data")),
         engine: Box::new(fake()),
         keyring: Keyring::over(None),
+        drives: gh0st_files::drives::Drives::none(),
         pick: None,
     })
     .root_with(move || {
@@ -773,6 +778,7 @@ fn root_mode_outlives_going_behind_only_until_its_copy_ends() {
         data: Some(h.dir.join("data")),
         engine: Box::new(fake()),
         keyring: Keyring::over(None),
+        drives: gh0st_files::drives::Drives::none(),
         pick: None,
     })
     .root_with(move || {

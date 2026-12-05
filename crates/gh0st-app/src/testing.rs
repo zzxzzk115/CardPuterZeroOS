@@ -95,6 +95,14 @@ impl Driver {
         self
     }
 
+    /// Sends a handheld pointer report through the same runtime as the shell link.
+    pub fn pointer(&mut self, kind: gh0st_core::pointer::Kind, x: i32, y: i32) -> &mut Driver {
+        self.now += 30;
+        self.rt.pointer(gh0st_core::pointer::Event { kind, x, y, cursor: true }, self.now);
+        self.rt.tick(self.now);
+        self
+    }
+
     /// Lets `ms` pass, firing timers on the way.
     pub fn wait(&mut self, ms: u64) -> &mut Driver {
         let end = self.now + ms;
@@ -142,13 +150,10 @@ impl Driver {
         loop {
             let left = end.saturating_sub(gh0st_core::rt::now_ms());
             let watches = self.rt.watch_fds();
-            let mut fds: Vec<_> = watches
-                .iter()
-                .map(|&(_, fd, read, out)| gh0st_core::rt::pollfd_rw(fd, read, out))
-                .collect();
+            let mut fds: Vec<_> = watches.iter().map(|&(_, f)| f).collect();
             let _ = gh0st_core::rt::wait(&mut fds, Some(gh0st_core::rt::now_ms() + left.min(10)));
             self.now += 1;
-            for (f, &(id, _, _, _)) in fds.iter().zip(&watches) {
+            for (f, &(id, _)) in fds.iter().zip(&watches) {
                 if gh0st_core::rt::writable(f) {
                     self.rt.writable(id);
                 }
@@ -247,6 +252,12 @@ impl Driver {
         self
     }
 
+    /// The shell's `lock 1` or `lock 0`.
+    pub fn locked(&mut self, locked: bool) -> &mut Driver {
+        self.rt.locked(locked, self.now);
+        self
+    }
+
     pub fn low_memory(&mut self, level: u8) -> &mut Driver {
         self.rt.low_memory(level, self.now);
         self
@@ -302,6 +313,27 @@ impl Driver {
     }
 
     /// The app asked the shell to keep the screen on.
+    /// What the app's `inuse` says now.
+    /// How many times the page asked the device to lock.
+    pub fn lock_asks(&self) -> u32 {
+        self.rt.lock_asks
+    }
+
+    /// How many times the page asked the device to unlock.
+    pub fn unlock_asks(&self) -> u32 {
+        self.rt.unlock_asks
+    }
+
+    /// The shell refusing an unlock, `wait_ms` before the next try counts.
+    pub fn unlock_refused(&mut self, wait_ms: u64) -> &mut Driver {
+        self.rt.unlock_refused(wait_ms, self.now);
+        self
+    }
+
+    pub fn in_use(&self) -> bool {
+        self.rt.in_use
+    }
+
     pub fn awake(&self) -> bool {
         self.rt.awake
     }

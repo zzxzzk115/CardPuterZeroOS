@@ -6,6 +6,23 @@ use gh0st_core::askpass;
 use std::io::Write;
 use std::path::PathBuf;
 
+/// Runs in the sandbox over its sudo path. An answer ends this attempted
+/// invocation. Only the launcher can start a new compatibility session.
+pub fn discover(args: &[String]) -> i32 {
+    if !askpass::interactive_command(args) {
+        return 1;
+    }
+    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return 1;
+    };
+    if let Ok(fd) = askpass::connect(&askpass::request_path(&PathBuf::from(runtime)))
+        && askpass::send(&fd, askpass::REQUEST)
+    {
+        let _ = askpass::recv(&fd, &mut [0; 1]);
+    }
+    1
+}
+
 pub fn main(args: &[String]) -> i32 {
     let prompt = args.first().map(String::as_str).unwrap_or("");
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")

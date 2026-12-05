@@ -78,7 +78,7 @@ pub fn draw(ui: &mut Ui) {
         icon::draw(c, name, IconSize::Large, x, y, ink);
     }
     let r = Rect::new(a.x, y + size + t.m.gap, a.w, t.m.line_h);
-    widgets::text_centre(c, t.f.body, r, words::PLAY, t.c.fg);
+    widgets::text_centre(c, t.f.body, r, gh0st_core::i18n::tr(words::PLAY), t.c.fg);
     let hints = [
         Hint {
             key: "Enter",

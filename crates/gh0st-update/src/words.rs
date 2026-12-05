@@ -1,14 +1,61 @@
 //! What the app says: group names, short versions, times, and the line
 //! under each group. Pure, so the tests read like the screen.
 
-use gh0st_core::update::{Group, Package, State, is_kernel_set};
+use gh0st_core::i18n::{tr, tr_arg, tr_args};
+use gh0st_core::update::{is_kernel_set, Group, Outcome, Package, State};
+
+/// The root update engine writes a language-independent state file.
+pub fn failure(outcome: Outcome, detail: &str) -> String {
+    match outcome {
+        Outcome::Battery => {
+            if let Some(percent) = detail
+                .strip_prefix("Battery at ")
+                .and_then(|text| text.strip_suffix("%: charge it first"))
+                .and_then(|text| text.parse::<u8>().ok())
+            {
+                return tr_arg("Battery at {percent}%: charge it first", "{percent}", percent);
+            }
+        }
+        Outcome::Space => {
+            if let Some((needed, free)) = detail
+                .strip_prefix("Needs ")
+                .and_then(|text| text.strip_suffix(" is"))
+                .and_then(|text| text.split_once(" free, "))
+            {
+                return tr_args(
+                    "Needs {needed} free, {free} is",
+                    &[("{needed}", needed), ("{free}", free)],
+                );
+            }
+        }
+        _ => {}
+    }
+    tr(detail).into()
+}
+
+#[cfg(test)]
+#[test]
+fn failure_details_translate_using_the_existing_engine_state() {
+    use gh0st_core::i18n::{Language, set_language};
+
+    let battery = "Battery at 27%: charge it first";
+    let space = "Needs 50 MB free, 20 MB is";
+    set_language(Language::English);
+    assert_eq!(failure(Outcome::Battery, battery), battery);
+    assert_eq!(failure(Outcome::Space, space), space);
+    set_language(Language::SimplifiedChinese);
+    assert_eq!(failure(Outcome::Battery, battery), "当前电量为 27%，请先充电");
+    assert_eq!(failure(Outcome::Space, space), "需要 50 MB 可用空间，当前仅剩 20 MB");
+    assert_eq!(failure(Outcome::Error, "E: external detail"), "E: external detail");
+    set_language(Language::English);
+}
 
 pub fn group_name(g: Group) -> &'static str {
-    match g {
-        Group::Gh0st => "Gh0st OS",
+    tr(match g {
+        Group::Gh0st => gh0st_core::OS_NAME,
         Group::Security => "Security",
         Group::System => "System",
-    }
+    })
 }
 
 pub fn group_icon(g: Group) -> &'static str {
@@ -43,13 +90,18 @@ pub fn group_note(packages: &[&Package]) -> String {
             parts.insert(
                 0,
                 format!(
-                    "Gh0st {} → {}",
+                    "{} {} → {}",
+                    tr(gh0st_core::OS_NAME),
                     short_version(&p.from),
                     short_version(&p.to)
                 ),
             );
         } else if p.name == "gh0st-kernel" {
-            parts.push(format!("kernel {}", short_version(&p.to)));
+            parts.push(tr_arg(
+                "kernel {version}",
+                "{version}",
+                short_version(&p.to),
+            ));
         } else if !is_kernel_set(&p.name) {
             parts.push(p.name.clone());
         }
@@ -60,7 +112,7 @@ pub fn group_note(packages: &[&Package]) -> String {
 /// What a package's versions read as: "0.4.1 → 0.5.0", "new 1.2".
 pub fn versions(p: &Package) -> String {
     if p.from.is_empty() {
-        format!("new {}", short_version(&p.to))
+        tr_arg("new {version}", "{version}", short_version(&p.to))
     } else {
         format!("{} → {}", short_version(&p.from), short_version(&p.to))
     }
@@ -75,20 +127,23 @@ pub fn when(epoch: u64, now: u64, h24: bool) -> String {
     let yesterday = day(rt::local_at(now as i64 - 86_400));
     let clock = rt::clock_format(t.hour, t.minute, h24);
     if day(t) == today {
-        format!("today at {clock}")
+        tr_arg("today at {time}", "{time}", clock)
     } else if day(t) == yesterday {
-        format!("yesterday at {clock}")
+        tr_arg("yesterday at {time}", "{time}", clock)
     } else {
-        format!("on {} {}", t.day, rt::month_short(t.month))
+        tr_args(
+            "on {day} {month}",
+            &[("{day}", &t.day.to_string()), ("{month}", tr(rt::month_short(t.month)))],
+        )
     }
 }
 
 /// "12 updates", "1 update".
 pub fn updates(n: usize) -> String {
     if n == 1 {
-        "1 update".into()
+        tr("1 update").into()
     } else {
-        format!("{n} updates")
+        tr_arg("{count} updates", "{count}", n)
     }
 }
 
@@ -97,29 +152,38 @@ pub fn names(n: &[&str]) -> String {
     match n {
         [] => String::new(),
         [one] => one.to_string(),
-        [a, b] => format!("{a} and {b}"),
-        [a, b, rest @ ..] => format!("{a}, {b} and {} more", rest.len()),
+        [a, b] => tr_args("{a} and {b}", &[("{a}", a), ("{b}", b)]),
+        [a, b, rest @ ..] => tr_args(
+            "{a}, {b} and {count} more",
+            &[("{a}", a), ("{b}", b), ("{count}", &rest.len().to_string())],
+        ),
     }
 }
 
 /// "2 unused packages": what Remove unused in the menu takes.
 pub fn unused(n: usize) -> String {
     if n == 1 {
-        "1 unused package".into()
+        tr("1 unused package").into()
     } else {
-        format!("{n} unused packages")
+        tr_arg("{count} unused packages", "{count}", n)
     }
 }
 
 /// The caption of the up-to-date screen: the version and the last check.
 pub fn current_note(st: &State, gh0st: &str, now: u64, h24: bool) -> String {
     let mut s = format!(
-        "Gh0st {} · {}",
+        "{} {} · {}",
+        gh0st_core::i18n::tr(gh0st_core::OS_NAME),
         short_version(gh0st),
         channel_name(&st.channel)
     );
     if st.checked > 0 {
-        s.push_str(&format!("\nChecked {}", when(st.checked, now, h24)));
+        s.push('\n');
+        s.push_str(&tr_arg(
+            "Checked {time}",
+            "{time}",
+            when(st.checked, now, h24),
+        ));
     }
     if let Some(note) = skipped(st) {
         s.push_str(&format!("\n{note}"));
@@ -132,10 +196,10 @@ pub fn current_note(st: &State, gh0st: &str, now: u64, h24: bool) -> String {
 pub fn skipped(st: &State) -> Option<String> {
     match st.skipped.as_slice() {
         [] => None,
-        [one] => Some(format!("Skipped {one}, which failed")),
-        [first, rest @ ..] => Some(format!(
-            "Skipped {first} and {} more, which failed",
-            rest.len()
+        [one] => Some(tr_arg("Skipped {name}, which failed", "{name}", one)),
+        [first, rest @ ..] => Some(tr_args(
+            "Skipped {first} and {count} more, which failed",
+            &[("{first}", first), ("{count}", &rest.len().to_string())],
         )),
     }
 }
@@ -176,7 +240,7 @@ mod tests {
         let t = pkg("gh0st-term", "", "0.5.0");
         assert_eq!(
             group_note(&[&t, &k, &m, &g]),
-            "Gh0st 0.4.1 → 0.5.0, gh0st-term, kernel 6.18.60"
+            "ZeroPage OS 0.4.1 → 0.5.0, gh0st-term, kernel 6.18.60"
         );
     }
 

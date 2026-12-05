@@ -32,6 +32,8 @@ ffprobe
 bsdtar
 ssh
 ssh-keygen
+# USB drives: gh0st-helper probes a part before it mounts it.
+blkid
 # The Store's engine: downloads, the app list's signature, deb checks.
 curl
 sqv

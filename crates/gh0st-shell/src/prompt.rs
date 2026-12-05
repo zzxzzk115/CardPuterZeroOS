@@ -4,6 +4,7 @@
 
 use std::collections::VecDeque;
 
+use gh0st_core::i18n::{tr, tr_arg, tr_args};
 use gh0st_core::keyring::Answer;
 use gh0st_core::keys::{Key, State, code};
 use gh0st_core::password::wipe;
@@ -32,6 +33,8 @@ pub enum Origin {
     Portal(u64, &'static str),
     /// An app's sudo, through `gh0st-askpass`, by the helper's id.
     Sudo(u64),
+    /// An explicit sudo request caught while an app was sandboxed.
+    RootRestart(u64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +47,8 @@ pub enum Kind {
         app: String,
         what: String,
     },
+    RootRestart { app: String },
+    SudoCommand { app: String, command: String },
     /// A crosshair over the frozen screen; Enter picks the colour under it.
     PickColor,
 }
@@ -233,6 +238,13 @@ impl Prompts {
             return Action::None;
         }
         match &a.kind {
+            Kind::RootRestart { .. } => {
+                if k.state == State::Press && k.ch == Some('5') {
+                    Action::Answer(a.origin.clone(), Answer::Once)
+                } else {
+                    Action::None
+                }
+            }
             Kind::Approve { .. } => {
                 if k.state != State::Press {
                     return Action::None;
@@ -254,7 +266,7 @@ impl Prompts {
                 }
                 Action::None
             }
-            Kind::Password { .. } => {
+            Kind::Password { .. } | Kind::SudoCommand { .. } => {
                 if self.checking {
                     return Action::None;
                 }
@@ -325,14 +337,15 @@ const RETICLE_ARM: i32 = 8;
 
 /// The top bar's icon and title over a question from `origin`.
 pub fn bar(origin: &Origin) -> (&'static str, &'static str) {
-    match origin {
+    let (icon, title) = match origin {
         Origin::Portal(_, "account") => ("user", "Your name"),
         Origin::Portal(_, "wallpaper") => ("images", "Wallpaper"),
         Origin::Portal(_, "shot") => ("camera", "Screenshot"),
         Origin::Portal(_, "color") => ("palette", "Pick a colour"),
-        Origin::Sudo(_) => ("shield", "Root"),
+        Origin::Sudo(_) | Origin::RootRestart(_) => ("shield", "Root"),
         _ => ("key-round", "Keyring"),
-    }
+    };
+    (icon, tr(title))
 }
 
 impl View<'_> {
@@ -340,10 +353,11 @@ impl View<'_> {
         match (&self.ask.origin, &self.ask.kind) {
             (Origin::Stale, _) => "Update the keyring",
             (Origin::Sudo(_), _) => "Allow root?",
+            (_, Kind::RootRestart { .. }) => "Restart outside the sandbox?",
             (_, Kind::Password { reason, .. }) if reason.contains(" wants to show ") => {
                 "Show a secret"
             }
-            (_, Kind::Password { .. }) => "Unlock the keyring",
+            (_, Kind::Password { .. } | Kind::SudoCommand { .. }) => "Unlock the keyring",
             (Origin::Portal(_, "wallpaper"), _) => "Use as wallpaper?",
             (Origin::Portal(_, "shot"), _) => "Share this screenshot?",
             (_, Kind::Approve { .. }) => "Allow access?",
@@ -354,24 +368,11 @@ impl View<'_> {
 
 /// Splits `s` into lines of at most `w` pixels in `f`, at most `max`.
 pub(crate) fn wrap(f: gh0st_ui::font::Font, s: &str, w: i32, max: usize) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    let mut line = String::new();
-    for word in s.split_whitespace() {
-        let next = if line.is_empty() {
-            word.to_string()
-        } else {
-            format!("{line} {word}")
-        };
-        if f.measure(&next) <= w || line.is_empty() {
-            line = next;
-        } else {
-            lines.push(std::mem::take(&mut line));
-            line = word.to_string();
-        }
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
+    let mut lines = if gh0st_ui::font::has_cjk(s) {
+        f.wrap(s, w)
+    } else {
+        f.wrap(&s.split_whitespace().collect::<Vec<_>>().join(" "), w)
+    };
     if lines.len() > max {
         lines.truncate(max);
         if let Some(last) = lines.last_mut() {
@@ -391,6 +392,11 @@ pub(crate) fn wrap(f: gh0st_ui::font::Font, s: &str, w: i32, max: usize) -> Vec<
     lines
 }
 
+pub fn command_fits(t: &Theme, command: &str) -> bool {
+    let width = t.m.width - 2 * (t.m.dialog_margin + t.m.card_inset);
+    wrap(t.f.small, command, width, 2).join(" ") == command
+}
+
 /// The prompt over the shell's ground: the top bar, a card, and keys.
 pub fn draw(c: &mut Canvas, t: &Theme, status: &Status, v: &View) {
     if v.ask.kind == Kind::PickColor {
@@ -407,21 +413,37 @@ pub fn draw(c: &mut Canvas, t: &Theme, status: &Status, v: &View) {
         (Origin::Stale, _) => (
             wrap(
                 t.f.small,
-                "Your password changed outside Settings. Type the old one.",
+                tr("Your password changed outside Settings. Type the old one."),
                 inner,
                 2,
             ),
             true,
             None,
         ),
-        (_, Kind::Password { reason, .. }) => (wrap(t.f.small, reason, inner, 2), true, None),
+        (_, Kind::Password { reason, .. }) => (wrap(t.f.small, tr(reason), inner, 2), true, None),
+        (_, Kind::SudoCommand { command, .. }) => (wrap(t.f.small, command, inner, 2), true, None),
+        (_, Kind::RootRestart { app }) => {
+            let mut lines = wrap(
+                t.f.body,
+                &tr_arg("{app} needs sudo.", "{app}", app),
+                inner,
+                1,
+            );
+            lines.extend(wrap(t.f.body, tr("After restart, it can access your files."), inner, 2));
+            (lines, false, None)
+        }
         (Origin::Portal(_, "wallpaper" | "shot"), Kind::Approve { app, .. }) => (
-            wrap(t.f.body, &format!("{app} asks."), inner, 1),
+            wrap(t.f.body, &tr_arg("{app} asks.", "{app}", app), inner, 1),
             false,
             None,
         ),
         (_, Kind::Approve { app, what }) => (
-            wrap(t.f.body, &format!("{app} wants to {what}."), inner, 3),
+            wrap(
+                t.f.body,
+                &tr_args("{app} wants to {what}.", &[("{app}", app), ("{what}", tr(what))]),
+                inner,
+                3,
+            ),
             false,
             None,
         ),
@@ -496,6 +518,12 @@ pub fn draw(c: &mut Canvas, t: &Theme, status: &Status, v: &View) {
             },
         ];
         widgets::hint_bar(c, t, &hints, None);
+    } else if matches!(v.ask.kind, Kind::RootRestart { .. }) {
+        let hints = [
+            Hint { key: "Esc", label: "deny" },
+            Hint { key: "5", label: "Restart once" },
+        ];
+        widgets::key_row(c, t, body.x, body.bottom() - t.m.pill_h, &hints);
     } else {
         let ky = body.bottom() - t.m.pill_h;
         let hints = [Hint {

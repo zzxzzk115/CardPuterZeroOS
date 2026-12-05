@@ -4,7 +4,7 @@ Architecture: arm64
 Maintainer: Gh0st OS <15324879+therezor@users.noreply.github.com>
 Section: x11
 Priority: optional
-Depends: gh0st-panel-modules, xdg-user-dirs, network-manager, wireplumber, pulseaudio-utils,
+Depends: gh0st-locales (>= 1), gh0st-panel-modules, xdg-user-dirs, network-manager, wireplumber, pulseaudio-utils,
  bluez, rfkill, pkexec, polkitd, libpam-modules-bin, raspi-utils-core, passwd, apt,
  iw, dnsmasq-base, nftables, curl, sqv, libarchive-tools, openssh-client, bubblewrap,
  sudo, libpam-runtime, libpam-modules, gh0st-base (>= @BASE_VERSION@)

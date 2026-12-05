@@ -22,21 +22,24 @@ Mockups in `mockups/setup` (`cargo run -p gh0st-settings --example setup_mockups
 320x170: the top bar, 132 px of content, the action bar. One idea per screen and at most
 four lines of body text.
 
-`tour::PRERELEASE` puts a notice first for a test build: "A beta test
-build. It can still break, and the SDK may change." Enter goes on. It is
-off.
+The first page welcomes the user to ZeroPage OS and offers English and Simplified
+Chinese on the same screen. Enter saves the selection. Setup resumes the saved step
+after a power cut.
 
-After the welcome, setup comes in two parts: a **training** of the keys and the design
-system, then the **settings**. The welcome screen offers both: Enter
-starts the training, and 6 skips straight to the settings. Each part counts its own steps.
+`tour::PRERELEASE` adds a notice between Welcome and the training intro on
+test builds. Enter continues. The notice is currently disabled.
+
+After Welcome, setup offers optional keyboard and interface training before the initial
+settings. On the training intro, Enter starts training and 6 skips to settings.
+Each part counts its own steps.
 
 Setup is drawn and driven like every other screen (`design.md`), so the user meets the
 real thing from the first key:
 
 - The top bar names the step and counts it within its part: "Moving  Training 3 of 9",
   "Account  Setup 6 of 8". The welcome screen has no count.
-- **Enter goes on, Esc goes back.** No chip repeats them. Esc on the welcome screen does
-  nothing.
+- **Enter goes on, Esc goes back.** From the training intro, Esc returns to Welcome
+  to change the language, through the pre-release notice when it is enabled.
 - A step's own actions are chips over 5 to 7, spread by the design rule: Skip, Scan. Where
   Enter already works the rows (a switch, a choice), a main chip, Done, on 6 goes on.
 - 8 opens setup's menu: Help, and during the training Skip training first. The side
@@ -46,9 +49,9 @@ real thing from the first key:
   Enter next".
 - Fn+H lists every key on the step, as everywhere.
 
-**Welcome.** The mark, "Welcome to Gh0st OS", and "We know nothing about you. Let's keep
-it that way." A key pill, "Enter take the training", names the way on, and 6 has a Skip
-chip. Esc goes back to the notice when there is one.
+**Welcome.** The ZeroPage OS name and both language choices. The next screen introduces
+training in the selected language, with hints for returning to the language picker or
+starting training and a Skip chip on 6.
 
 **The settings**, "Setup 1 of 8" to "Setup 8 of 8":
 
@@ -143,6 +146,11 @@ passes a root caller without a password.
 **No way out but finishing.** The SDK app runs without "Close app" in its menu and without
 hold Esc to exit, and the first step ignores Esc. SIGTERM ends it, and the unit starts it
 again.
+
+The setup process claims the LCD immediately before drawing its first frame.
+This ends the boot splash. On shutdown or restart, a system service takes over
+after setup releases the display and animates the standby screen in the selected
+language while the other shutdown jobs finish.
 
 **Settings for the look.** Setup's `HOME` is `/var/lib/gh0st/setup-home`, so the look
 choices land in its own `config.json` through `Cx::settings()`, and theme setup at once.
@@ -253,8 +261,8 @@ has the screen; `apps.md`, Pausing, has what happens to the app in front.
 - One image, no dev variant: a device under test runs setup too.
 - A cable connects on its own: NetworkManager makes the wired profile. The privacy
   defaults (a stable address, no hostname sent, no connectivity check) cover it.
-- `fb_load.service` is `Type=oneshot` with a 10 s timeout, so the logo is done before
-  setup draws.
+- The vendor `fb_load.service` initializes the LCD. The boot splash starts
+  independently after it. Setup and the shell can take over as soon as they can draw.
 - `exec.list` adds `useradd`, `usermod` and `chpasswd`.
 
 ## Tests

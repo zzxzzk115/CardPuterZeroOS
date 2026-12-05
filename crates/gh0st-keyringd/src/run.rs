@@ -8,6 +8,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use gh0st_core::{config, i18n};
 use gh0st_core::keyring::{self as link, Answer, Recv, ToDaemon, ToShell};
 use gh0st_dbus::{Conn, Kind, Message, Value, bus};
 
@@ -25,6 +26,10 @@ struct Opts {
     vault: PathBuf,
     /// No shell: unlock and answers come from env, for CI.
     test: bool,
+}
+
+fn read_language() {
+    i18n::set_language(i18n::Language::of(&config::Config::load(&config::default_path())));
 }
 
 fn default_vault() -> PathBuf {
@@ -314,6 +319,9 @@ impl Daemon {
                 c
             }
         };
+        if self.link.is_some() {
+            read_language();
+        }
         let reply = self.svc.call(&m, &c);
         m.wipe();
         if let Some(r) = reply {
@@ -335,6 +343,7 @@ impl Daemon {
             let Some(mut msg) = msg else {
                 continue;
             };
+            read_language();
             self.shell_said(&msg);
             msg.wipe();
             self.pump();

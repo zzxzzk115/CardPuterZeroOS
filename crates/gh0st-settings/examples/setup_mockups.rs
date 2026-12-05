@@ -600,11 +600,14 @@ fn every_step_keeps_the_design_rules() {
 }
 
 const SCREENS: &[Screen] = &[
-    ("00-notice", "beta, first of all", |t| {
+    ("00-welcome", "choose a display language", |t| {
+        real(setup::LanguagePage::new(answers()), "", 0, t)
+    }),
+    ("00-notice", "optional beta notice", |t| {
         real(tour::Notice, "", 0, t)
     }),
-    ("01-welcome", "Enter trains, 6 skips to settings", |t| {
-        real(tour::Welcome::new(answers()), "", 0, t)
+    ("01-training", "Enter trains, 6 skips to settings", |t| {
+        real(tour::TrainingIntro::new(answers()), "", 0, t)
     }),
     ("02-opsec", "swear in: type opsec", |t| {
         lesson(0, "type ops", t)

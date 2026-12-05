@@ -243,7 +243,7 @@ impl CpuMode {
     pub fn label(self) -> &'static str {
         match self {
             CpuMode::Balanced => "Balanced",
-            CpuMode::PowerSaver => "Power Saver",
+            CpuMode::PowerSaver => "Power saver",
             CpuMode::Performance => "Performance",
         }
     }

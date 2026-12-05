@@ -3,6 +3,8 @@
 # read-only at /src, the work volume at /work, the output dir at /out.
 #   build-image.sh fetch          download and verify every pinned input
 #   build-image.sh debs           build our packages, index both local repos
+#   build-image.sh locales        build only the language data package
+#   build-image.sh alarm          build the standalone alarm and language packs
 #   build-image.sh camd           build the camera helper into /out/camd
 #   build-image.sh image VARIANT  rootfs, partitions, disk image (release)
 #   build-image.sh check VARIANT  tier 1 checks on the last image
@@ -33,12 +35,13 @@ stamp_time() { date -u -d "@$1" +%Y%m%d%H%M%S; }
 GH0ST_STAMP=${GH0ST_STAMP:-$SOURCE_DATE_EPOCH.$GH0ST_GIT_REV}
 GH0ST_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' "$SRC/Cargo.toml" | head -1)+$(stamp_time "${GH0ST_STAMP%%.*}").${GH0ST_STAMP#*.}"
 BASE_VERSION="0.1+$(stamp_time "${GH0ST_BASE_STAMP:-$SOURCE_DATE_EPOCH}")"
+LOCALES_VERSION="1+$(stamp_time "${GH0ST_LOCALES_STAMP:-$SOURCE_DATE_EPOCH}")"
 WIFI_VERSION="1+$(stamp_time "${GH0ST_WIFI_STAMP:-$SOURCE_DATE_EPOCH}")"
 # Our driver package moves with the kernel, the M5 commit it was built from,
 # and our own driver's last change. The stamp comes before the M5 hash: a
 # new M5 pin then sorts by when it was pinned, not by its hash.
 PANEL_VERSION="${KVERSION#*:}+gh0st$(stamp_time "${GH0ST_PANEL_STAMP:-$SOURCE_DATE_EPOCH}").m5.${M5COMMIT:0:7}"
-export KVER KVERSION M5COMMIT PANEL_VERSION GH0ST_VERSION BASE_VERSION WIFI_VERSION SOURCE_DATE_EPOCH SRC OS WORK CACHE LOCK
+export KVER KVERSION M5COMMIT PANEL_VERSION GH0ST_VERSION BASE_VERSION LOCALES_VERSION WIFI_VERSION SOURCE_DATE_EPOCH SRC OS WORK CACHE LOCK
 
 log() { printf '\033[1m== %s\033[0m\n' "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -164,7 +167,7 @@ step_debs() {
     cargo build -q --release --frozen --target aarch64-unknown-linux-musl \
         --manifest-path "$SRC/Cargo.toml" -p gh0st -p gh0st-settings -p gh0st-term -p gh0st-update \
         -p gh0st-store -p gh0st-camera -p gh0st-keyring -p gh0st-files -p gh0st-text -p gh0st-media \
-        -p gh0st-keyboard
+        -p gh0st-keyboard -p gh0st-desktop -p gh0st-alarm
     build_camd
     build_mediad
     log "debs"
@@ -175,6 +178,19 @@ step_debs() {
         "$OS/packages/build-deb.sh" "$p" "$WORK/repo-ours"
     done
     index_repo "$WORK/repo-ours" gh0st
+}
+
+step_locales() {
+    python3 "$SRC/scripts/check-i18n.py"
+    "$OS/packages/build-deb.sh" "$OS/packages/gh0st-locales" /out/locales
+}
+
+step_alarm() {
+    python3 "$SRC/scripts/check-i18n.py"
+    cargo build -q --release --frozen --target aarch64-unknown-linux-musl \
+        --manifest-path "$SRC/Cargo.toml" -p gh0st-alarm
+    "$OS/packages/build-deb.sh" "$OS/packages/zeropage-alarm" /out/alarm
+    "$OS/packages/build-deb.sh" "$OS/packages/gh0st-locales" /out/alarm
 }
 
 # Package names from a manifest list: the first word of each line.
@@ -296,6 +312,8 @@ step_relock() {
 case ${1:-} in
     fetch) step_fetch ;;
     debs) step_debs ;;
+    alarm) step_alarm ;;
+    locales) step_locales ;;
     # The helper alone, for scripts/deploy.sh camera.
     camd) build_camd && mkdir -p /out/camd && cp "$WORK/camd/gh0st-camd" /out/camd/ ;;
     # And the media helper, for scripts/deploy.sh media.
@@ -312,6 +330,10 @@ case ${1:-} in
         # debs to os/out/debs for the release.
         rm -rf /out/debs && mkdir -p /out/debs && cp "$WORK"/repo-ours/*.deb /out/debs/
         "$OS/repo/publish.sh" "${2:?suite: stable or edge}" /out/pages/apt "$WORK/repo-ours" "$WORK/repo-vendor" ;;
+    zeropage-feed)
+        suite=${2:?suite: stable or edge}
+        bash "$OS/repo/zeropage-feed.sh" "$suite" "/out/zeropage-feed-$suite-$(date -u +%Y%m%d%H%M%S)" \
+            "${3:?ZeroPage HTTPS URI}" "${4:?ZeroPage primary-key fingerprint}" "$WORK/repo-ours" ;;
     resign) "$OS/repo/publish.sh" edge /out/pages/apt ;;
     store)
         # After publish or resign: it reads our apt indexes beside it.
@@ -320,5 +342,5 @@ case ${1:-} in
             --keyring "${STORE_KEYRING:-$OS/repo/gh0st-archive-keyring.pgp}" \
             ${STORE_ONLY:+--only "$STORE_ONLY"} ;;
     shell) exec bash ;;
-    *) die "usage: build-image.sh fetch|debs|camd|mediad|modules|image VARIANT|check VARIANT|smoke|relock VARIANT|publish SUITE|resign|store|shell" ;;
+    *) die "usage: build-image.sh fetch|debs|locales|camd|mediad|modules|image VARIANT|check VARIANT|smoke|relock VARIANT|publish SUITE|zeropage-feed SUITE HTTPS_URI FINGERPRINT|resign|store|shell" ;;
 esac

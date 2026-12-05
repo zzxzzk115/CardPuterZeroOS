@@ -154,7 +154,7 @@ impl<'a> Ui<'a> {
             self.t.c.muted,
         );
         let text = Rect::new(r.x, top + size + 6, r.w, 20);
-        widgets::text_centre(self.c, self.t.f.body, text, s, self.t.c.muted);
+        widgets::text_centre(self.c, self.t.f.body, text, gh0st_core::i18n::tr(s), self.t.c.muted);
         self.y = r.bottom();
     }
 
@@ -212,6 +212,7 @@ impl<'a> Ui<'a> {
         } else {
             rest.y
         };
+        list.pointer_rows(x, top, w, row_h);
         for (i, row) in rows.iter().enumerate().skip(first).take(visible) {
             let r = Rect::new(x, top + (i - first) as i32 * row_h, w, row_h);
             let selected = i == list.selected();
@@ -294,6 +295,7 @@ impl<'a> Ui<'a> {
         let x = rest.x + t.m.margin;
         let w = rest.w - 2 * t.m.margin - t.m.scrollbar_w;
         let top = rest.y + (rest.h - visible as i32 * row_h) / 2;
+        list.pointer_rows(x, top, w, row_h);
         for (i, item) in items.iter().enumerate().skip(first).take(visible) {
             let r = Rect::new(x, top + (i - first) as i32 * row_h, w, row_h);
             widgets::app_row(self.c, t, r, item, i == list.selected());
@@ -323,6 +325,8 @@ impl<'a> Ui<'a> {
         let tile_w = (area.w - (cols as i32 - 1) * t.m.gap) / cols as i32;
         let tile_h = (area.h - (rows as i32 - 1) * t.m.gap) / rows as i32;
         let first = grid.layout(items.len(), cols, rows);
+        let mut hit = grid.tiles();
+        hit.clear();
         for (i, item) in items.iter().enumerate().skip(first).take(cols * rows) {
             let k = i - first;
             let r = Rect::new(
@@ -331,6 +335,7 @@ impl<'a> Ui<'a> {
                 tile_w,
                 tile_h,
             );
+            hit.push((i, r));
             widgets::tile(self.c, t, r, item, i == grid.selected());
         }
         let total_rows = items.len().div_ceil(cols);
@@ -344,7 +349,7 @@ impl<'a> Ui<'a> {
     pub fn qr(&mut self, text: &str, lines: &[(&str, &str)]) {
         let r = self.rest();
         if !widgets::qr_card(self.c, self.t, r, text, lines) {
-            self.note("Too long for a QR code");
+            self.note(gh0st_core::i18n::tr("Too long for a QR code"));
             return;
         }
         self.y = r.bottom();
@@ -382,6 +387,10 @@ impl<'a> Ui<'a> {
 pub(crate) fn wrap(f: Font, s: &str, w: i32) -> Vec<String> {
     let mut lines = Vec::new();
     for para in s.split('\n') {
+        if gh0st_ui::font::has_cjk(para) {
+            lines.extend(f.wrap(para, w));
+            continue;
+        }
         let mut line = String::new();
         for word in para.split(' ') {
             let candidate = if line.is_empty() {

@@ -13,9 +13,13 @@ pub const MAX_EXEC: usize = 512;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DesktopEntry {
     pub name: String,
+    pub name_zh_cn: String,
+    pub name_zh: String,
     pub exec: String,
     pub icon: String,
     pub comment: String,
+    pub comment_zh_cn: String,
+    pub comment_zh: String,
     pub try_exec: String,
     pub terminal: bool,
     /// Stock: after a terminal app exits, wait for a key before leaving.
@@ -31,6 +35,32 @@ pub struct DesktopEntry {
     /// `X-Gh0st-Sandbox=false`: runs outside the sandbox. Honoured only
     /// for our own apps, which need the whole home or pkexec.
     pub no_sandbox: bool,
+    /// `X-Gh0st-Closable=false`: Esc held doesn't close the app. Honoured
+    /// only for our own apps: the Desktop app passes Esc on to the TV.
+    pub no_esc_close: bool,
+}
+
+impl DesktopEntry {
+    pub fn display_name(&self, language: crate::i18n::Language) -> &str {
+        display_field(language, &self.name, &self.name_zh_cn, &self.name_zh)
+    }
+
+    pub fn display_comment(&self, language: crate::i18n::Language) -> &str {
+        display_field(language, &self.comment, &self.comment_zh_cn, &self.comment_zh)
+    }
+}
+
+fn display_field<'a>(
+    language: crate::i18n::Language,
+    default: &'a str,
+    zh_cn: &'a str,
+    zh: &'a str,
+) -> &'a str {
+    match language {
+        crate::i18n::Language::SimplifiedChinese if !zh_cn.is_empty() => zh_cn,
+        crate::i18n::Language::SimplifiedChinese if !zh.is_empty() => zh,
+        _ => default,
+    }
 }
 
 /// At most this many `MimeType=` entries are kept.
@@ -122,14 +152,22 @@ pub fn parse(contents: &str) -> Option<DesktopEntry> {
         );
         match k {
             "Name" => e.name = v,
+            "Name[zh_CN]" | "Name[zh-CN]" | "Name[zh_Hans]"
+                if v.len() <= MAX_NAME && !has_control(&v) => e.name_zh_cn = v,
+            "Name[zh]" if v.len() <= MAX_NAME && !has_control(&v) => e.name_zh = v,
             "Exec" => e.exec = v,
             "Icon" => e.icon = v,
             "Comment" => e.comment = v,
+            "Comment[zh_CN]" | "Comment[zh-CN]" | "Comment[zh_Hans]" if !has_control(&v) => {
+                e.comment_zh_cn = v;
+            }
+            "Comment[zh]" if !has_control(&v) => e.comment_zh = v,
             "TryExec" => e.try_exec = v,
             "Terminal" => e.terminal = truthy(&v),
             "Sysplause" => e.sysplause = truthy(&v),
             "X-Gh0st-Background" => e.background = truthy(&v),
             "X-Gh0st-Sandbox" => e.no_sandbox = !truthy(&v),
+            "X-Gh0st-Closable" => e.no_esc_close = !truthy(&v),
             "MimeType" => {
                 e.mime_types = v
                     .split(';')
@@ -371,12 +409,39 @@ mod tests {
     const STOCK_ZCLAW: &str = "[Desktop Entry]\nName=ZClaw\nExec=/usr/share/APPLaunch/bin/ZClaw\nTerminal=false\nIcon=share/images/claw_100.png\nType=Application\n";
 
     #[test]
+    fn comments_follow_the_display_language() {
+        use crate::i18n::Language::{English, SimplifiedChinese};
+
+        let base = "[Desktop Entry]\nName=Files\nExec=/bin/files\nComment=Browse your files\n";
+        let generic = format!("{base}Comment[zh]=查看文件\n");
+        let specific = format!("{generic}Comment[zh_CN]=浏览文件\n");
+        let entry = parse(&specific).unwrap();
+
+        assert_eq!(entry.display_comment(English), "Browse your files");
+        assert_eq!(entry.display_comment(SimplifiedChinese), "浏览文件");
+        assert_eq!(entry.exec, "/bin/files");
+        assert_eq!(parse(&generic).unwrap().display_comment(SimplifiedChinese), "查看文件");
+        assert_eq!(parse(base).unwrap().display_comment(SimplifiedChinese), "Browse your files");
+    }
+
+    #[test]
     fn a_stock_entry_parses_with_the_stock_defaults() {
         let e = parse(STOCK_ZCLAW).unwrap();
         assert_eq!(e.name, "ZClaw");
         assert_eq!(e.icon, "share/images/claw_100.png");
         assert!(!e.terminal);
         assert!(e.sysplause, "Sysplause defaults to true");
+    }
+
+    #[test]
+    fn closable_false_is_read() {
+        let e = parse("[Desktop Entry]\nName=A\nExec=/bin/a\nX-Gh0st-Closable=false\n").unwrap();
+        assert!(e.no_esc_close);
+        assert!(
+            !parse("[Desktop Entry]\nName=A\nExec=/bin/a\n")
+                .unwrap()
+                .no_esc_close
+        );
     }
 
     #[test]

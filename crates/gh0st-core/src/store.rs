@@ -11,7 +11,7 @@ pub const STATE_DIR: &str = "/var/lib/gh0st/store";
 pub const RUN_DIR: &str = "/run/gh0st-store";
 pub const CACHE_DIR: &str = "/var/cache/gh0st/store";
 pub const DPKG_STATUS: &str = "/var/lib/dpkg/status";
-/// The apt repo's key, which signs the catalog too.
+/// Verifies Store catalogs, independently of the system update feed.
 pub const KEYRING: &str = "/usr/share/keyrings/gh0st-archive-keyring.pgp";
 /// The first line of a catalog this build reads.
 pub const MAGIC: &str = "gh0st-store 1";
@@ -36,30 +36,17 @@ pub fn dpkg_status() -> PathBuf {
     dir("GH0ST_DPKG_STATUS", DPKG_STATUS)
 }
 
-/// Our apt source, from gh0st-base. The store site sits beside the repo.
-pub const SOURCES: &str = "/etc/apt/sources.list.d/gh0st.sources";
+const CATALOG_SITE: &str = "https://therezor.github.io/CardPuterZeroOS/store";
 
 /// The apt pins that keep Debian's package of a pinned app's name out.
 pub const PINS: &str = "/etc/apt/preferences.d/gh0st-store.pref";
 
-/// The store site: `$GH0ST_STORE_URL`, or the apt source's URI with
-/// `/store` in place of `/apt`. None without a Gh0st OS source.
+/// The signed Store catalog's site, or `$GH0ST_STORE_URL` for another mirror.
 pub fn site() -> Option<String> {
     if let Ok(u) = std::env::var("GH0ST_STORE_URL") {
         return Some(u.trim_end_matches('/').to_string());
     }
-    site_of(&std::fs::read_to_string(SOURCES).ok()?)
-}
-
-fn site_of(sources: &str) -> Option<String> {
-    let uri = sources.lines().find_map(|l| {
-        let (k, v) = l.split_once(':')?;
-        k.trim().eq_ignore_ascii_case("uris").then(|| v.trim())
-    })?;
-    let base = uri.split_whitespace().next()?.trim_end_matches('/');
-    let base = base.strip_suffix("/apt")?;
-    base.starts_with("https://")
-        .then(|| format!("{base}/store"))
+    keyring().is_file().then(|| CATALOG_SITE.into())
 }
 
 /// [`PINS`], or `$GH0ST_STORE_PINS`.
@@ -1166,17 +1153,6 @@ mod tests {
         assert_eq!(c.fresh(Some(&newer), now), Ok(false), "an older one");
         assert_eq!(newer.fresh(Some(&c), now), Ok(true));
         assert_eq!(c.fresh(None, c.expires), Err(Outcome::Stale));
-    }
-
-    #[test]
-    fn the_store_site_sits_beside_the_apt_repo() {
-        let src = include_str!("../../../os/repo/gh0st.sources");
-        assert_eq!(
-            site_of(src).as_deref(),
-            Some("https://therezor.github.io/CardPuterZeroOS/store")
-        );
-        assert_eq!(site_of("URIs: http://x/apt\n"), None, "https only");
-        assert_eq!(site_of("URIs: https://x/debian\n"), None);
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::path::Path;
 mod askpass;
 mod audio;
 mod auth;
+mod drive;
 mod helper;
 mod open;
 mod root;
@@ -42,8 +43,10 @@ fn main() {
     match program.as_str() {
         "--version" | "version" => println!("gh0st {}", env!("CARGO_PKG_VERSION")),
         "shell" | "gh0st-shell" => std::process::exit(gh0st_shell::run::main(&text(args))),
+        "splash" => std::process::exit(gh0st_shell::splash::main(&text(args))),
         "helper" | "gh0st-helper" => std::process::exit(helper::main(&text(args))),
         "gh0st-askpass" => std::process::exit(askpass::main(&text(args))),
+        "sudo" | "gh0st-root-request" => std::process::exit(askpass::discover(&text(args))),
         "gh0st-root-check" => std::process::exit(root::check_main()),
         "root-app" => std::process::exit(root::trampoline_main(&text(args))),
         "update" => std::process::exit(update::main(&text(args))),
@@ -58,7 +61,7 @@ fn main() {
         "wallpaper" => std::process::exit(open::wallpaper(&args.collect::<Vec<_>>())),
         _ => {
             eprintln!(
-                "usage: gh0st <shell|helper|update|store|keyring|session|open|screenshot|pick-color|wallpaper|audio|version>"
+                "usage: gh0st <shell|splash|helper|update|store|keyring|session|open|screenshot|pick-color|wallpaper|audio|version>"
             );
             std::process::exit(2);
         }

@@ -28,7 +28,12 @@ impl Rect {
         let y = self.y.max(o.y);
         let r = self.right().min(o.right());
         let b = self.bottom().min(o.bottom());
-        Rect::new(x, y, (r - x).max(0), (b - y).max(0))
+        // Empty both ways when they don't meet: a zero-wide strip of rows
+        // past the right edge would still be walked, and index past the end.
+        if r <= x || b <= y {
+            return Rect::new(x, y, 0, 0);
+        }
+        Rect::new(x, y, r - x, b - y)
     }
 
     pub fn union(&self, o: &Rect) -> Rect {

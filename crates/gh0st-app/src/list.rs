@@ -1,8 +1,9 @@
 //! A list of rows with a selection: the shape of most settings pages.
 
 use crate::key::{Key, codes};
+use gh0st_ui::Rect;
 use gh0st_ui::theme::Tone;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 
 /// What a key did to a [`List`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +32,8 @@ pub struct List {
     len: Cell<usize>,
     /// Rows on screen at the last draw: a page for PgUp and PgDn.
     visible: Cell<usize>,
+    /// Rectangle and row height from the last draw.
+    hit: Cell<Option<(Rect, i32)>>,
     /// Up and Down stop at the ends instead of wrapping.
     stops: bool,
 }
@@ -56,6 +59,18 @@ impl List {
 
     pub fn select(&mut self, i: usize) {
         self.selected.set(i);
+    }
+
+    pub(crate) fn pointer_rows(&self, x: i32, y: i32, w: i32, row_h: i32) {
+        let count = self.visible.get().min(self.len.get().saturating_sub(self.first.get()));
+        self.hit.set(Some((Rect::new(x, y, w, row_h * count as i32), row_h)));
+    }
+
+    /// Returns the visible row hit by both halves of a click from the last draw.
+    pub fn clicked(&self, from: (i32, i32), to: (i32, i32)) -> Option<usize> {
+        let (r, row_h) = self.hit.get()?;
+        let row = |(x, y)| r.contains(x, y).then(|| (y - r.y) as usize / row_h as usize);
+        row(from).filter(|&i| row(to) == Some(i)).map(|i| self.first.get() + i)
     }
 
     /// Moves on Up and Down, wrapping unless [`List::stopping`], and a
@@ -112,6 +127,7 @@ pub struct Grid {
     first_row: Cell<usize>,
     len: Cell<usize>,
     cols: Cell<usize>,
+    tiles: RefCell<Vec<(usize, Rect)>>,
 }
 
 impl Grid {
@@ -125,6 +141,17 @@ impl Grid {
 
     pub fn select(&mut self, i: usize) {
         self.selected.set(i);
+    }
+
+    pub(crate) fn tiles(&self) -> std::cell::RefMut<'_, Vec<(usize, Rect)>> {
+        self.tiles.borrow_mut()
+    }
+
+    /// Returns the visible tile hit by both halves of a click.
+    pub fn clicked(&self, from: (i32, i32), to: (i32, i32)) -> Option<usize> {
+        self.tiles.borrow().iter().find_map(|&(i, r)| {
+            (r.contains(from.0, from.1) && r.contains(to.0, to.1)).then_some(i)
+        })
     }
 
     /// Moves on the arrows: Left and Right along the row and on to the
