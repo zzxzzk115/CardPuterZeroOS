@@ -593,7 +593,7 @@ impl Shell {
         };
 
         let mut s = Shell {
-            canvas: Canvas::new(t.m.width, t.m.height),
+            canvas: crate::screen_canvas(&t),
             home: Home::new(Vec::new(), &[], layout, &t),
             switcher: Switcher::new(&t),
             tasks: Tasks::default(),

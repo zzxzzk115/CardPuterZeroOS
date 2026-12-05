@@ -2,7 +2,7 @@ use gh0st_core::backlight::Backlight;
 use gh0st_core::config::{self, key, Value};
 use gh0st_core::i18n::{set_language, Language};
 use gh0st_core::panel_handoff::PanelLock;
-use gh0st_ui::color::mix;
+use gh0st_ui::color::{Color, mix};
 use gh0st_ui::display::{Display, Frames};
 use gh0st_ui::fb::{self, Framebuffer};
 use gh0st_ui::theme::{self, Theme, Tone};
@@ -13,7 +13,10 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Duration;
 
-const SEGMENTS: i32 = 8;
+const SEGMENTS: usize = 8;
+const SEGMENT_WIDTH: i32 = 7;
+const SEGMENT_GAP: i32 = 3;
+const SEGMENT_STEP: i32 = SEGMENT_WIDTH + SEGMENT_GAP;
 pub(crate) const FRAME_MS: u64 = 85;
 const PROFILE_CONFIG: &str = ".config/cardputerzero/config.json";
 
@@ -57,7 +60,7 @@ pub(crate) fn draw(c: &mut Canvas, t: &Theme, note: &str) -> Rect {
 
 pub(crate) fn segment_track(c: &Canvas) -> Rect {
     let screen = c.bounds();
-    let width = SEGMENTS * 10 - 3;
+    let width = SEGMENTS as i32 * SEGMENT_STEP - SEGMENT_GAP;
     Rect::new(
         screen.x + (screen.w - width) / 2,
         screen.bottom() - 28,
@@ -71,15 +74,59 @@ pub(crate) fn phase(now: u64) -> i32 {
 }
 
 pub(crate) fn draw_segments(c: &mut Canvas, t: &Theme, track: Rect, phase: Option<i32>) {
+    legacy_segments(c, t, track, segment_colors(t, phase));
+}
+
+fn segment_colors(t: &Theme, phase: Option<i32>) -> [Color; SEGMENTS] {
+    std::array::from_fn(|i| match phase.map(|head| (head - i as i32).rem_euclid(SEGMENTS as i32)) {
+        Some(0) => t.c.accent,
+        Some(1) => mix(t.c.border, t.c.accent, 160),
+        Some(2) => mix(t.c.border, t.c.accent, 80),
+        _ => t.c.border,
+    })
+}
+
+fn legacy_segments(c: &mut Canvas, t: &Theme, track: Rect, colors: [Color; SEGMENTS]) {
     c.fill(track, t.c.bg);
-    for i in 0..SEGMENTS {
-        let color = match phase.map(|head| (head - i).rem_euclid(SEGMENTS)) {
-            Some(0) => t.c.accent,
-            Some(1) => mix(t.c.border, t.c.accent, 160),
-            Some(2) => mix(t.c.border, t.c.accent, 80),
-            _ => t.c.border,
-        };
-        c.round_rect(Rect::new(track.x + i * 10, track.y, 7, track.h), 1, color);
+    for (i, color) in colors.into_iter().enumerate() {
+        c.round_rect(
+            Rect::new(track.x + i as i32 * SEGMENT_STEP, track.y, SEGMENT_WIDTH, track.h),
+            1,
+            color,
+        );
+    }
+}
+
+/// One boot or shutdown animation, including the cached logo and title.
+pub struct SegmentAnimation {
+    track: Rect,
+    #[cfg(feature = "mirui-experiment")]
+    mirui: Option<crate::mirui_track::Track<SEGMENTS>>,
+}
+
+impl SegmentAnimation {
+    pub fn new(c: &mut Canvas, t: &Theme, note: &str, _mirui: bool) -> Self {
+        let track = draw(c, t, note);
+        Self {
+            track,
+            #[cfg(feature = "mirui-experiment")]
+            mirui: (_mirui && c.bounds().intersect(&track) == track).then(|| {
+                crate::mirui_track::Track::new(track, SEGMENT_WIDTH, SEGMENT_GAP, t.c.bg)
+            }),
+        }
+    }
+
+    pub fn paint(&mut self, c: &mut Canvas, t: &Theme, phase: Option<i32>) -> Rect {
+        let colors = segment_colors(t, phase);
+        #[cfg(feature = "mirui-experiment")]
+        if let Some(track) = &mut self.mirui {
+            if track.paint(c, self.track, colors) {
+                return self.track;
+            }
+            self.mirui = None;
+        }
+        legacy_segments(c, t, self.track, colors);
+        self.track
     }
 }
 
@@ -122,14 +169,19 @@ fn run(mode: Mode, sim: Option<&Path>) -> Result<(), String> {
     };
     set_language(preferences.language);
     let t = Theme::new(theme::named(Some("Mint")));
-    let mut c = Canvas::new(t.m.width, t.m.height);
+    let mut c = crate::screen_canvas(&t);
     let mut display: Box<dyn Display> = match sim {
         Some(dir) => {
             Box::new(Frames::new(dir.into(), t.m.width, t.m.height).map_err(|e| e.to_string())?)
         }
         None => Box::new(panel(t.m.width, t.m.height)?),
     };
-    let track = draw(&mut c, &t, mode.note(ask_switch));
+    let mut animation = SegmentAnimation::new(
+        &mut c,
+        &t,
+        mode.note(ask_switch),
+        cfg!(feature = "mirui-experiment") && std::env::var_os("GH0ST_MIRUI").is_some_and(|v| v == "1"),
+    );
     let follow_boot = sim.is_none() && mode == Mode::Boot;
     let frames = if sim.is_some() {
         (2 * SEGMENTS) as usize
@@ -146,7 +198,7 @@ fn run(mode: Mode, sim: Option<&Path>) -> Result<(), String> {
             &mut *display,
             &mut c,
             &t,
-            track,
+            &mut animation,
             i == 0,
             preferences.animations.then(|| phase(now)),
             follow_boot,
@@ -169,7 +221,7 @@ fn draw_next(
     d: &mut dyn Display,
     c: &mut Canvas,
     t: &Theme,
-    track: Rect,
+    animation: &mut SegmentAnimation,
     first: bool,
     phase: Option<i32>,
     follow_boot: bool,
@@ -185,7 +237,7 @@ fn draw_next(
     } else {
         None
     };
-    draw_segments(c, t, track, phase);
+    let track = animation.paint(c, t, phase);
     if first {
         d.flush_all(c);
     } else {

@@ -5,12 +5,20 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+mirui-experiment = ["dep:mirui", "gh0st-ui/mirui-experiment"]
+
 [dependencies]
 gh0st-core.workspace = true
 gh0st-dbus.workspace = true
 gh0st-ui.workspace = true
 libc.workspace = true
+mirui = { workspace = true, optional = true }
 
 [[example]]
 name = "mockups"
 test = true
+
+[[example]]
+name = "mirui-probe"
+required-features = ["mirui-experiment"]

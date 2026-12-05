@@ -10,6 +10,7 @@ build = "build.rs"
 default = ["cjk"]
 # Runtime outline fallback for glyphs the baked fonts lack (CJK and others).
 cjk = ["dep:ab_glyph"]
+mirui-experiment = ["dep:bytemuck", "dep:mirui"]
 
 [dependencies]
 gh0st-core.workspace = true
@@ -18,6 +19,8 @@ png = "0.17"
 # Wi-Fi QR codes, so a phone joins the hotspot by camera. No dependencies.
 qrcodegen = "1.8"
 ab_glyph = { version = "0.2", optional = true }
+bytemuck = { version = "1", optional = true }
+mirui = { workspace = true, optional = true }
 
 [build-dependencies]
 ab_glyph = "0.2"
