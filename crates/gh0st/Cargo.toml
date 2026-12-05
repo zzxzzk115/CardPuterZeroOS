@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 description.workspace = true
 
+[features]
+mirui-experiment = ["gh0st-shell/mirui-experiment"]
+
 [dependencies]
 gh0st-core.workspace = true
 gh0st-dbus.workspace = true

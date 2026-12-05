@@ -11,6 +11,8 @@ pub mod geom;
 pub mod icon;
 pub mod image;
 pub mod lint;
+#[cfg(feature = "mirui-experiment")]
+mod mirui;
 pub mod qr;
 pub mod snapshot;
 pub mod theme;

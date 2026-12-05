@@ -51,6 +51,8 @@ pub struct Canvas {
     px: Vec<Color>,
     clip: Rect,
     backdrop: Option<Rc<Backdrop>>,
+    #[cfg(feature = "mirui-experiment")]
+    mirui: bool,
 }
 
 impl Canvas {
@@ -61,7 +63,22 @@ impl Canvas {
             px: vec![0; (w * h) as usize],
             clip: Rect::new(0, 0, w, h),
             backdrop: None,
+            #[cfg(feature = "mirui-experiment")]
+            mirui: false,
         }
+    }
+
+    #[cfg(feature = "mirui-experiment")]
+    pub fn set_mirui(&mut self, enabled: bool) {
+        self.mirui = enabled && cfg!(target_endian = "little");
+    }
+
+    #[cfg(feature = "mirui-experiment")]
+    fn mirui_rect(&mut self, rect: Rect, radius: i32, color: Color) -> bool {
+        self.mirui
+            && crate::mirui::fill_rect(
+                &mut self.px, self.w, self.h, rect, self.clip, radius, color,
+            )
     }
 
     /// Sets what [`clear`](Self::clear) and [`pane`](Self::pane) show, or
@@ -223,6 +240,10 @@ impl Canvas {
 
     pub fn fill(&mut self, r: Rect, c: Color) {
         let r = r.intersect(&self.clip);
+        #[cfg(feature = "mirui-experiment")]
+        if self.mirui_rect(r, 0, c) {
+            return;
+        }
         for y in r.y..r.bottom() {
             let s = (y * self.w + r.x) as usize;
             self.px[s..s + r.w as usize].fill(c);
@@ -252,6 +273,10 @@ impl Canvas {
         let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
         if radius == 0 {
             return self.fill(r, c);
+        }
+        #[cfg(feature = "mirui-experiment")]
+        if self.mirui_rect(r, radius, c) {
+            return;
         }
         self.fill(Rect::new(r.x, r.y + radius, r.w, r.h - 2 * radius), c);
         self.fill(Rect::new(r.x + radius, r.y, r.w - 2 * radius, radius), c);

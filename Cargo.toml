@@ -39,6 +39,7 @@ gh0st-shell = { path = "crates/gh0st-shell" }
 gh0st-app = { path = "crates/gh0st-app" }
 gh0st-dbus = { path = "crates/gh0st-dbus" }
 libc = "0.2"
+mirui = { version = "=0.59.0", default-features = false, features = ["quad-aa", "std"] }
 gh0st-keyringd = { path = "crates/gh0st-keyringd" }
 gh0st-session = { path = "crates/gh0st-session" }
 gh0st-wayland = { path = "crates/gh0st-wayland" }
