@@ -76,7 +76,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/zeropage-pages"
           cp -R "${snapshots[0]}/apt" "$RUNNER_TEMP/zeropage-pages/apt"
           cp "${snapshots[0]}/setup/zeropage.sources" "$RUNNER_TEMP/zeropage-pages/apt/"
-          printf '<!doctype html><meta charset="utf-8"><title>ZeroPage OS</title><a href="apt/">ZeroPage OS APT</a>\n' \
+          printf '<!doctype html><meta charset="utf-8"><title>ZeroPage OS</title><a href="apt/zeropage.sources">ZeroPage Stable APT</a>\n' \
             > "$RUNNER_TEMP/zeropage-pages/index.html"
       - uses: actions/upload-pages-artifact@v4
         with:

@@ -23,6 +23,7 @@ id=$(jq -r '.id // (.status_url // "" | split("/") | last) // empty' <<< "$deplo
 url=$(jq -r '.page_url // empty' <<< "$deployment")
 id=${id:-$version}
 
+last_status=
 for _ in $(seq 120); do
     status=$(gh api "$api/pages/deployments/$id" --jq .status)
     case $status in
@@ -30,9 +31,16 @@ for _ in $(seq 120); do
             printf 'page_url=%s\n' "$url" >> "${GITHUB_OUTPUT:?}"
             exit 0
             ;;
-        deployment_queued|deployment_in_progress|"") sleep 5 ;;
-        *) printf 'Pages deployment failed with status %s\n' "$status" >&2; exit 1 ;;
+        deployment_failed|deployment_perms_error|deployment_content_failed|deployment_cancelled|deployment_lost)
+            printf 'Pages deployment failed with status %s\n' "$status" >&2
+            exit 1
+            ;;
     esac
+    if [[ -n $status && $status != "$last_status" ]]; then
+        printf 'Pages deployment status: %s\n' "$status"
+        last_status=$status
+    fi
+    sleep 5
 done
 echo "Pages deployment timed out" >&2
 exit 1
